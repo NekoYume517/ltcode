@@ -66,8 +66,15 @@ test "help mentions no key that no subcommand accepts" {
   }
   // 变量名不用 `alias`：它是保留字，会带一条 [0035] 警告（同一文件里我先踩过）。
   for spelling in command_aliases() {
-    // 与下面的扫描器同形：剥掉两个前导 `-` 再比。
-    let name = spelling.clamped_view(start=2, end=spelling.length()).to_owned()
+    // 剥掉**所有**前导 `-`（`--help` → `help`，`-h` → `h`），与下面的扫描器
+    // 对 `--xxx` 的读法同形。第一版写死 `start=2`：`-h` 被剥成空串，往白名单
+    // 里塞了个永远用不到的空键（死代码），注释说的「同形」对 `-h` 也不成立。
+    let chars = spelling.to_array()
+    let mut i = 0
+    while i < chars.length() && chars[i] == '-' {
+      i = i + 1
+    }
+    let name = spelling.clamped_view(start=i, end=spelling.length()).to_owned()
     if !known.contains(name) {
       known.push(name)
     }

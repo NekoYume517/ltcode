@@ -45,10 +45,14 @@ test "cli: normalization does not fuzzy-match other tokens" {
 
 ///|
 test "cli: the alias list is what the usage text promises" {
-  // help 文本必须提到别名（否则用户不会知道能用），而别名表是那份文本的
-  // 事实源 —— 两处一致才让 `usage_coverage_wbtest` 的反向检查说得通。
+  // help 文本必须提到**每一个**别名（否则用户不会知道能用），而别名表是那份
+  // 文本的事实源 —— 两处一致才让 `usage_coverage_wbtest` 的反向检查说得通。
+  //
+  // 第一版只断言了 `--help`：`-h` 在文本里有没有出现无人管，于是把 `-h` 从
+  // usage 里删掉，两条测试都还是绿的，而 README 里「三者等价」就成了空话。
   let text = usage()
   assert_true(text.contains("--help"))
+  assert_true(text.contains("-h"))
   for spelling in command_aliases() {
     assert_true(spelling == "--help" || spelling == "-h")
   }
