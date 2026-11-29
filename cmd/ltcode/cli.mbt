@@ -966,23 +966,55 @@ fn cmd_encode(args : Args) -> Unit {
     }
     Ok(e) => e
   }
-  let symbols = enc.symbols(0, count)
-  // LT20：`pack_container` 现在做前置校验（payload <= K x symbol_len、
-  // 每个符号体长度 == symbol_len）。CLI 这条路径的两个量同源（`data` 既
-  // 切块又算哈希），所以它在正常输入上恒不触发；真触发说明有 bug，按
-  // 输入错误（exit 3）报出来比静默写出坏容器好。
-  let packed = @lib.pack_container(
-    block,
-    seed,
-    data,
-    @lib.default_c(),
-    @lib.default_delta(),
-    symbols,
-  ) catch {
-    e => {
-      arg_error("cannot pack container: \{@lib.error_text(e)}")
-      exit_bad_input()
-      return
+  let needs_symbols = should_verify_solvability(count)
+  let symbols : Array[@lib.Symbol] = if needs_symbols {
+    enc.symbols(0, count)
+  } else {
+    []
+  }
+  // LT-53：两条写路径按**同一个谓词**分派（`should_verify_solvability`），
+  // 因此「末尾要不要验算」与「要不要物化符号」不可能漂移成两套判断。
+  //
+  // - `count <= 4096`：末尾验算要拿符号实体去试解，符号区本来就得在内存里，
+  //   走 `pack_container`（峰值口径由 `encode_peak_bound_msg` 的 3 倍判据管）；
+  // - 其余（含 `--count 0`）：不验算，走 `pack_container_streaming` ——
+  //   符号体就地写进容器，峰值少掉符号区与 `Bytes` 副本两份。
+  //
+  // 容器字节在两条路径上**逐字节相同**（`src/pack_streaming_test.mbt` 的
+  // 420 格网格），所以这里换路径对产物是零变化，只有内存口径变了。
+  // LT20：`pack_container` 做前置校验（payload <= K x symbol_len、每个符号体
+  // 长度 == symbol_len）。CLI 这条路径的两个量同源（`data` 既切块又算哈希），
+  // 所以它在正常输入上恒不触发；真触发说明有 bug，按输入错误（exit 3）报
+  // 出来比静默写出坏容器好。
+  let packed = if needs_symbols {
+    @lib.pack_container(
+      block,
+      seed,
+      data,
+      @lib.default_c(),
+      @lib.default_delta(),
+      symbols,
+    ) catch {
+      e => {
+        arg_error("cannot pack container: \{@lib.error_text(e)}")
+        exit_bad_input()
+        return
+      }
+    }
+  } else {
+    @lib.pack_container_streaming(
+      enc,
+      data,
+      @lib.default_c(),
+      @lib.default_delta(),
+      0,
+      count,
+    ) catch {
+      e => {
+        arg_error("cannot pack container: \{@lib.error_text(e)}")
+        exit_bad_input()
+        return
+      }
     }
   }
   match write_file(out_path, packed) {
