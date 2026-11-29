@@ -823,3 +823,104 @@ CI 上不稳定。本轮只把"预算内最坏耗时"从一句 72.5 s 变成**�
 
 写在这里而不是只写在轮次报告里，是因为**外推范围是文档的一部分** ——
 只写在报告里的话，下一个人读 `implementation.md` 时看不到这个边界。
+
+## 19. 2026-11-29 轮（LT-53..LT-56）：流式打包、峰值实测回路与两条判据缺陷
+
+这一轮把 HANDOVER §34.3 第 2 条（LT47 的 streaming 版）走完，顺带在同一条
+峰值轴上查出两条「判据比真实需求松」的缺陷。所有数字都是本轮在本机
+（Windows 11、`moon 0.1.20261126` / `moonc v1.0.0-rc1`、`--release --target
+native`、`examples/payload.bin` = 4000 B）实测的。
+
+### 19.1 结构：符号体就地写进最终容器
+
+`Encoder::symbol` 每个符号分配两块（`work: FixedArray[Byte]` +
+`Bytes::from_array(work)` 的副本），`pack_container` 再为整个符号区建一份
+`out` —— 这三份就是 LT47 量到的 3.0–3.1 倍。`pack_container_streaming`
+（LT-53）把符号体直接算进最终容器的那一段：
+
+```text
+FixedArray::make(43 + count × (4 + symbol_len))   ← 一次开出正好长度
+write_header(...)                                  ← 与 array 版共享同一个写头实现
+for i: put_u32_at(out, pos, index); Encoder::write_symbol_body(index, out, pos+4)
+FixedArray::unsafe_reinterpret_as_bytes(out)       ← 零拷贝交出去
+```
+
+最后一步是关键：用 `Bytes::from_array` 收尾就等于再拷一份，峰值回到 2 倍。
+旧路径一字未改（它挂着 LT47 的判据与一批错误路径用例），新路径与它**并列**。
+
+**等价判据**：`K × count × symbol_len × first_index` 共 420 格，整份容器
+**逐字节**相同（不是长度相同、也不是解出来一样）。变异验证：把
+`put_u32_at` 的 index 加 1、把 `xor_into_at` 的落点加 1，网格与端到端两条
+判据当场红。CLI 级另有一条：`--symbols 1 --count 10000 --seed 1` 两条路径
+产物 sha256 同为 `E73403BB…67BF6`。
+
+### 19.2 测量回路：为什么必须用 OS 峰值计数器 + 重复
+
+回路在 `audit/2026-11-29-round35/probe-ltcode/measure.ps1`：起子进程，
+10 ms 粒度 `Refresh()`，**同时**取两类量：
+
+- `PeakWorkingSet64` / `PeakPagedMemorySize64`：操作系统计数器
+  （`GetProcessMemoryInfo` 的 `PeakWorkingSetSize` / `PeakPagefileUsage`），
+  **与采样频率无关**；
+- `WorkingSet64`：当次采样值，只用来回答「10 ms 粒度够不够」。
+
+同一输入 5 次重复，报 mean / min / max / stddev。结果把「采样式最大值」
+这个做法直接否掉了：
+
+```text
+  --symbols 1 --count 10000   OS 峰值 125.6/125.7/125.7/125.7/125.7 MiB  (stddev 0.04 MiB)
+                              采样极大值 86.6/87.4/87.4/87.5/87.4 MiB    ← 系统性低估 30%
+  --symbols 1 --count 40000   OS 峰值 475.5 MiB ×5 (stddev 0.02 MiB)
+                              采样极大值 418.7/419.7/…/475.5/471.5 MiB   ← 同参数跨运行差 13%
+```
+
+也就是说：**「轮询 WorkingSet64 取最大值」这种单样本判据在重尾上会低估，
+而且同一输入的跨运行波动比真实差异还大**（§34.5 第十三条的实例）。
+本文 §17 那行「轮询 2–3 ms 取最大值」的方法说明因此要打折：它给出的数字
+是下界，且随机。本轮的结论一律以 `PeakWorkingSet64` + 5 次重复为准。
+
+### 19.3 A/B：同输入、只换写路径
+
+| `--count` | array 路径（3 份） | streaming 路径（1 份） | 流式声明值 | 比值 |
+|---|---|---|---|---|
+| 10 000 | 125.7 MiB | **46.4 MiB** | 38.2 MiB | 1.21× |
+| 40 000 | 475.5 MiB | **160.9 MiB** | 152.8 MiB | 1.05× |
+| 100 000 | 闸门拒绝（exit 2） | **389.5 MiB** | 381.9 MiB | 1.02× |
+| 268 164（新上限） | — | **1031.6 MiB** | 1024.0 MiB | 1.008× |
+
+array 那两档的绝对值与 LT47 记录的 125.7 / 475.6 MiB 一致（同一台机器上
+复现），3.29× / 3.11× 也对得上。流式档余下的 1.05–1.21× 是**进程基线**
+（约 9 MiB）被摊薄的效果，不是符号区倍数；`count` 越大越贴近 1.00×。
+
+**收益**：4 KB 输入下 `--count` 的可用上限从 **89388** 抬到 **268164**
+（3.00 倍，两条都是实测的报错边界），而预算是**同一个 1 GiB**——
+`268164` 的实测峰值 1031.6 MiB = 1.0076 GiB，恰好压在预算内侧。
+
+### 19.4 顺带查出的两条判据缺陷（LT-55）
+
+**(a) 源符号区没数。** `SourceBlock::from_bytes` 把输入拷成 K 个等长源符号
+（总和 ∈ [payload, payload+K)），切块时还要一块 `work`；两块都与 `payload`
+同时活着，而公式只数了 `payload`。实测 `--symbols 1000000 --count 1`
+（700 MiB 输入、`symbol_len = 735`）：旧式子声明 700,002,260 B（667.6 MiB）
+→ 闸门放行（exit 0），**真实峰值 1459.6 MiB（stddev 0.01 MiB）= 2.19 倍**，
+且越过 1 GiB 预算 43%。小 `count` 时 `3 × body` 项趋近 0，公式就只剩
+「一份 payload」，漏掉的正是在这个区间占主导的两块。修法：固定项加上
+`(K + 1) × symbol_len`（精确值，不用「payload × 2」近似 —— K=1 时
+`symbol_len` 就等于整个 payload，近似式会再漏一整份）。
+
+**(b) `3 × body` 回绕。** `body` 的上界是 `(2^31-1) × (2^31+3) = 4.61e18`，
+乘 3 得 1.38e19 > Int64 上限 9.22e18。旧代码直接乘，两个乘数同取 Int32
+上限时得 `-4611686005542485982`（负数），于是「峰值越大越容易通过闸门」。
+修法：先算「还能乘几份」（除法）再乘，越界报 `ResourceLimitExceeded`，
+不做饱和近似。
+
+### 19.5 这一轮**没有**做到的
+
+- 算子区之外的**输入读取**内存仍然管不住：`@fs` 只有 `read_file_to_bytes`，
+  CLI 必须先整份读入才拿得到 `payload_len`（API.md 里记过）。流式打包把
+  「写」这一侧的常数从 3 降到 1，但「读」那一份 payload 与源块一份无法省掉。
+- 验算档（`count ∈ [1, 4096]`）仍走 array 路径：末尾试解需要符号实体，
+  省不掉符号区。这一档的峰值上限从不受 `--count` 约束（4096 × 4 KB 量级），
+  所以没有为它再做一条流式验算。
+- `docs/implementation.md` §17/§18 的历史数字没有重测：它们描述的
+  「解码」耗时与内存与本轮的「编码峰值」不是同一根轴。

@@ -441,9 +441,15 @@ $ echo $?
 
 ## 预算轴（2026-11-21 补的两条）
 
-- `encode` / `pack_container`：**峰值工作集** `payload + 43 + count × (4 + symbol_len) <= 1 GiB`
+- `encode` / `pack_container`：**峰值工作集**
+  `payload + (K+1) × symbol_len + 43 + 份数 × count × (4 + symbol_len) <= 1 GiB`，
+  份数按写路径分档：验算档（`count ∈ [1, 4096]`）3 份、流式档 1 份
   —— 容器字节不是峰值（LT30；`--count 0` 曾是绕过口，实测 1.1 GiB 输入、
   `--symbols 1 --count 2` 配 500 MiB 输入两档从 2219.5 / 4009.2 MiB 峰值改为 exit 2）。
+  LT55 补上源块一份（实测 700 MiB 输入 + `--symbols 1000000 --count 1`
+  真实峰值 1459.6 MiB 对旧声明 667.6 MiB）；LT-56 让流式档按 1 份口径，
+  4 KB 输入的 `--count` 可用上限从 89388 抬到 268164（实测 389.5 / 1031.6 MiB，
+  后者 = 1.0076 GiB，仍压在同一个 1 GiB 内侧）。
 - 度量（`simulate` / `curve` / `distcmp`）：**真实字节** `trials × max(K, received) ×
   symbol_len × degree_factor_bound(K) <= 6e9`，`degree_factor_bound(K) = ceil(ln K) + 6`
   —— 少乘平均度会低估约 9 倍（LT32；实测 91.0 s / 48.5 s 两档被拒，边界 288 trials = 27.9 s 放行）。
@@ -498,7 +504,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 333 tests, all pass
+moon test             # 334 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -511,7 +517,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 333 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 334 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -521,7 +527,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（333 条，按 `^test "` 计数）：
+测试分布（334 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -563,7 +569,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `encode_peak_budget_test.mbt` | 6 | `encode_peak_bytes` = payload + **(K+1)×sl** + 43 + **3×**count×(4+sl)、源块那一份被数进去（700 MiB 实测爆点）、`3×body` 不再回绕成负数、两条实测爆点被拒、边界精确、负值/超 Int32/K 超上限先拒（LT30，2026-11-21 审计；公式由 LT47 与 LT55 修正） |
 | `encode_peak_streaming_budget_test.mbt` | 3 | 流式路径的峰值口径 = payload + (K+1)×sl + 43 + **1 份**符号区：与 array 版正好差两份、零符号时两版相同、边界精确（`--count` 268164 放行 / 268165 拒）、同一套域校验（LT55，2026-11-29 审计） |
 | `encode_peak_true_budget_test.mbt` | 3 | 峰值判据**实测校准**：旧式只数一份符号区、实测是它的 3.06 倍（闸门边界内 3134 MiB 对声明 1024 MiB）；新式数 work / Bytes 副本 / pack out 三份；边界仍精确；文档里的 encode 命令仍全放行（LT47，2026-11-27 审计） |
-| `encode_peak_bound_test.mbt` | 4 | CLI 侧同一条轴：`--count 0` 不再绕过、`--symbols 1 --count 2` 与 500 MiB 被拒、文档 encode 命令不误伤、边界双向（LT30，2026-11-21 审计；文案随 LT47 的 3 倍公式更新） |
+| `encode_peak_bound_test.mbt` | 5 | CLI 侧同一条轴：`--count 0` 不再绕过、`--symbols 1 --count 2` 与 500 MiB 被拒、文档 encode 命令不误伤、边界双向、**`--count` 上限按写路径分档**（4 KB 输入从 89388 抬到 268164，且验算档仍按 3 份口径拒）（LT30，2026-11-21 审计；文案随 LT47 的 3 倍公式与 LT-56 的分档更新） |
 | `metric_points_guard_wbtest.mbt` | 3 | `curve --overheads` 点数 ≤ 64 与整条命令的总预算（符号轴 + 字节轴）（2026-11-17 审计） |
 | `metric_distcmp_factor_wbtest.mbt` | 2 | `distcmp` 的预算按实测 1.94× 保守乘 2，simulate/curve 边界不变（2026-11-17 审计） |
 | `param_image_test.mbt` | 4 | 参数越界报 `ParamOutOfImage`（不再借分布文案）、`try_new` 与 `new` 的钳位/拒绝矩阵、逐符号一致性（2026-11-17 审计） |

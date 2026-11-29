@@ -750,18 +750,22 @@ pub fn container_bytes_bound_msg(count : Int32, symbol_len : Int32) -> String {
 
 ///|
 /// `encode` 的**峰值工作集**守卫（LT30，2026-11-21 审计；LT47 修公式；
-/// LT55 补源块一份）。
+/// LT55 补源块一份；LT-56 按写路径分档）。
 ///
-/// 判据不是容器字节，而是同一次调用里同时活着的东西：
+/// 判据不是容器字节，而是同一次调用里同时活着的东西。**哪一条判据取决于
+/// 走哪一条写路径**，而路径由与 `cmd_encode` **同一个**谓词
+/// （`should_verify_solvability`）决定：
 ///
 /// ```text
-///   payload  +  (K + 1) × symbol_len  +  43  +  3 × count × (4 + symbol_len)
-///               └─ 源符号区 + 切块工作区       └─ Encoder::symbol 的 work
-///                                                 + Bytes::from_array 的副本
-///                                                 + pack_container 的 out
+///   count ∈ [1, 4096]    末尾要试解 → 符号实体得物化 → pack_container
+///     payload + (K+1)×symbol_len + 43 + 3 × count × (4 + symbol_len)
+///   其余（含 --count 0）  → pack_container_streaming
+///     payload + (K+1)×symbol_len + 43 + 1 × count × (4 + symbol_len)
 /// ```
 ///
-/// 理由见 `@lib.encode_peak_bytes`；这里只负责把它变成一句人话。
+/// 判据与路径绑在同一个谓词上，所以不会出现「按 3 份口径放行、却按 1 份路径
+/// 写」或反过来的组合。理由见 `@lib.encode_peak_bytes` /
+/// `@lib.encode_peak_bytes_streaming`；这里只负责把它变成一句人话。
 ///
 /// 与其余 guard 同形状：空串 = 放行。
 pub fn encode_peak_bound_msg(
@@ -770,16 +774,34 @@ pub fn encode_peak_bound_msg(
   symbol_len : Int32,
   k : Int32,
 ) -> String {
-  let peak = @lib.encode_peak_bytes(
-    payload_len.to_int64(),
-    count.to_int64(),
-    symbol_len.to_int64(),
-    k.to_int64(),
-  ) catch {
-    _ => LT_MAX_CONTAINER_BYTES + 1L
+  let streams = !should_verify_solvability(count)
+  let peak = if streams {
+    @lib.encode_peak_bytes_streaming(
+      payload_len.to_int64(),
+      count.to_int64(),
+      symbol_len.to_int64(),
+      k.to_int64(),
+    ) catch {
+      // 判据自己抛错（域外标量）→ 按「超限」处理：宁可拒，不可放行。
+      _ => LT_MAX_CONTAINER_BYTES + 1L
+    }
+  } else {
+    @lib.encode_peak_bytes(
+      payload_len.to_int64(),
+      count.to_int64(),
+      symbol_len.to_int64(),
+      k.to_int64(),
+    ) catch {
+      _ => LT_MAX_CONTAINER_BYTES + 1L
+    }
   }
   if peak > LT_MAX_CONTAINER_BYTES {
-    "--payload \{payload_len} with --symbols \{k} --count \{count} and symbol_len=\{symbol_len} needs \{peak} bytes of working set (payload + (K + 1) x symbol_len + 43 + 3 x count x (4 + symbol_len)), above the limit of \{LT_MAX_CONTAINER_BYTES}; encode a smaller payload, lower --count, or raise --symbols so that each symbol is shorter"
+    let formula = if streams {
+      "(payload + (K + 1) x symbol_len + 43 + count x (4 + symbol_len))"
+    } else {
+      "(payload + (K + 1) x symbol_len + 43 + 3 x count x (4 + symbol_len))"
+    }
+    "--payload \{payload_len} with --symbols \{k} --count \{count} and symbol_len=\{symbol_len} needs \{peak} bytes of working set \{formula}, above the limit of \{LT_MAX_CONTAINER_BYTES}; encode a smaller payload, lower --count, or raise --symbols so that each symbol is shorter"
   } else {
     ""
   }
