@@ -504,7 +504,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 334 tests, all pass
+moon test             # 335 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -517,7 +517,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 334 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 335 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -527,7 +527,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（334 条，按 `^test "` 计数）：
+测试分布（335 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -582,7 +582,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `missing_preview_wbtest.mbt` | 4 | `decode` 的缺失下标诊断行有界：在 64 项处截断并如实计数、总长不随 K 增长（LT35，2026-11-26 审计） |
 | `out_path_empty_test.mbt` | 4 | `--out ""` 报用法错误、不静默回退默认名、不覆盖哨兵文件（LT38，2026-11-26 审计） |
 | `duplicate_arg_test.mbt` | 5 | 重复 `--key` 报用法错误并点名键与出现次数；值相同也算重复；`=` 形式与分离形式混用同样算；不重复时放行（LT46，2026-11-27 审计） |
-| `doc_count_lock_test.mbt` | 5 | 本文档自身：声称的测试总数 == 源码树真实条数、表格各行之和 == 总数、每个测试文件都有一行、DEMO §3 转录与真实输出一致、§1 与 README 计数一致（LT39，2026-11-27 审计） |
+| `doc_count_lock_test.mbt` | 6 | 本文档自身：声称的测试总数 == 源码树真实条数、表格各行之和 == 总数、每个测试文件都有一行、DEMO §3 转录与真实输出一致、§1 与 README 计数一致、**逐行数字 == 该文件真实条数**（最后一条是 LT-57 补的：前几条只锁总和，把数字在行间挪一下谁都看不见）（LT39，2026-11-27 审计；LT-57 补一行） |
 | `doc_warning_lock_test.mbt` | 3 | 本文档自身：README / DEMO §1 / DEMO 正文都不得再把**精确警告数**写成事实；年表的历史实测值豁免（LT40，2026-11-28 审计） |
 | `malformed_header_test.mbt` | 7 | 恶意声明头**主动构造**矩阵：字段互相矛盾、`count_max` 整除边界、符号体短一字节、尾部多一字节、体积超限在分配前拒、K=max 单符号（LT41，2026-11-28 审计） |
 | `decode_complexity_test.mbt` | 3 | 解码复杂度**线性**的零噪声判据：`count` 翻倍时 `subset_slots`/`xor_bytes` 只约翻倍（区间 [1.5,2.4]，排除平方）、`symbol_len` 翻倍时 `xor_bytes` 翻倍（字节量纲）、`K=1` 时 `subset_slots` 精确等于 Σ\|subset\|（LT44，2026-11-29 审计） |

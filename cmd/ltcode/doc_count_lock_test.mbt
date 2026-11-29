@@ -324,3 +324,56 @@ test "LT39: DEMO section 1 and README agree on the test and warning counts" {
   assert_true(demo_total >= 0)
   inspect(demo_total, content="\{claimed}")
 }
+
+///|
+/// **LT39-f**：README 表格**逐行**的数字必须等于该文件的真实条数。
+///
+/// ## 现象（LT-57 审计，即本轮新查出的缺口）
+///
+/// 上面三条锁（总数 == 真值、表格之和 == 总数、每个文件都有行）合起来**只锁
+/// 住了总和**：把一行的数字挪给另一行（`5 → 4` 配另一行 `3 → 4`），三条全绿。
+/// 也就是说「某个文件的条数漂了 1」这件事，只要另一处反过来漂 1，就没有任何
+/// 用例看得见 —— 而这张表存在的理由恰恰是「这些数字是事实，不是装饰」
+/// （LT39 的原话）。
+///
+/// ## 判据
+///
+/// 表格里的每个 `(文件名, 数字)` 都要与源码树里该文件 `^test "` 的真实条数
+/// 相等；配合 LT39-c（反向：每个文件都得有一行），两者合起来是双射。
+///
+/// 录入表时最容易犯的错就是「新加了一个文件的行，顺手把相邻行的数字也改了」
+/// 或者「复制上一行忘改数字」—— 前者让总和仍然正确，后者让总和变化而被 (b)
+/// 挡住；这一条把前者也挡住。
+test "LT39: each README table row's count equals that file's real test count" {
+  let root = lt39_repo_root()
+  let readme = lt39_read("\{root}/README.md")
+  let real : Map[String, Int32] = Map([])
+  for (name, n) in lt39_actual_tests(root) {
+    real[name] = n
+  }
+  let bad : Array[String] = []
+  for (name, claimed) in lt39_readme_table_rows(readme) {
+    match real.get(name) {
+      None =>
+        bad.push(
+          "\{name}: README 有这一行，源码树里没有这个测试文件",
+        )
+      Some(actual) =>
+        if actual != claimed {
+          bad.push(
+            "\{name}: README 写 \{claimed} 条，源码树里是 \{actual} 条",
+          )
+        }
+    }
+  }
+  if !bad.is_empty() {
+    let sb = StringBuilder()
+    for i, msg in bad {
+      if i > 0 {
+        sb.write_string("; ")
+      }
+      sb.write_string(msg)
+    }
+    abort("README 测试分布表逐行不符：\{sb}")
+  }
+}
