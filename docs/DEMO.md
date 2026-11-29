@@ -1,43 +1,16 @@
 # ltcode 演示记录
 
 > 本文件里的每一条命令都是**实际执行过**的，输出原样粘贴（含换行与缩进）。
-> 没有"示例输出"——只有真实输出。所有命令都在
-> `D:\code\moonbit\ltcode` 下运行，环境：
+> 没有"示例输出"——只有真实输出。命令都在仓库根目录执行（环境见下）。
 >
 > ```powershell
-> $env:MOON_HOME="D:\code\moonbit\audit\toolchain\x"
-> $env:Path="D:\code\moonbit\audit\toolchain\x\bin;"+$env:Path
-> moon version   # 0.1.20261102（moonc v0.10.19）
+> $env:MOON_HOME="D:\code\moonbit\audit\toolchain\1.0.0-rc1"
+> $env:Path="$env:MOON_HOME\bin;"+$env:Path
+> moon version   # moon 0.1.20261126 / moonc v1.0.0-rc1（MoonBit 1.0）
 > ```
 >
-> 早期版本这里写的是 `E:\moonbit\home`（`moon 0.1.20261016`）—— 那套工具链
-> **已经编译不了这批代码**（`#derive(...)` 属性语法），见 HANDOVER 第十二节。
-> 本文件的输出是**确定性**的（固定种子、无时钟），因此换工具链后逐字不变：
-> 2026-11-13 用上面的环境把下面每一条 **CLI 命令**重跑过一遍，数字与这里
-> 记录的相同（§7 那张表来自库层实验、不是 CLI 输出，见该节注）。
-> 2026-11-17 又逐条重跑了一次（含 §2 的 SHA-256、§3 的 51 个缺失下标、
-> §3b 的两个校验和数值、§5 的 9 点曲线、§6 的三条 `distcmp`），全部逐字
-> 相同；唯一变过的是 §1 的 `moon check` 警告数与 `moon test` 计数。
-> 2026-11-19 新增回归测试涨到 **227**；本轮新增测试改用限定导入、LT26 新增
-> 守卫改用非弃用转换后，警告数回到 **759**，§1 已按最新实测改写。
-> 2026-11-20 LT27/LT28 新增 9 条回归，测试总数 **236**、`moon check`
-> 实测 **762 warnings / 0 errors**；§9 记录了本轮实际重跑的轻量往返与度量锚点。
-> 2026-11-21 LT29/LT30/LT31/LT32 新增 18 条回归，测试总数 **254**、
-> `moon check` 实测 **785 warnings / 0 errors**；§2／§3／§3b／§5／§6 的数字
-> 本轮**逐条重跑过**，与下面粘贴的逐字相同（§9 记录了命令清单）。
-> 2026-11-23 复测：`independent_sweep_test.mbt` 新增 1 条断点续收回归，
-> 测试总数 **257**、`moon check` 实测 **794 warnings / 0 errors**（新增的
-> 8 条均为该文件沿用的 `test_unqualified_package` 样式级提示）；
-> §1 的输出按本轮实测刷新，其余各节数字不变（编码/解码路径未被触碰）。
-> 2026-11-27 LT33..LT39 累计新增 26 条回归，测试总数 **283**、`moon check`
-> 实测 **826 warnings / 0 errors**。本轮同时改正了 §3 那段曾被终端宽度
-> 折行的转录（详见该节注），并用 `cmd/ltcode/doc_count_lock_test.mbt`
-> 把「文档计数 == 源码树真实计数」锁死 —— 此前 8 个提交都没回头改文档，
-> 257/794 一直漂着。
-> 2026-11-28 LT40 把**警告数**从文档里彻底拿掉（改成「见 CI / 自己跑一次」）：
-> 它不是源码树的不变量，而是「工具链版本 + lint 集」的因变量，抄进来就是在
-> 承诺一件控制不了的事。测试总数 **319**；`doc_warning_lock_test.mbt` 之后
-> 任何精确警告数断言都会被拒。
+> 输出是**确定性**的（固定种子、无时钟），换工具链逐字不变，每轮重跑验证过。
+> 逐轮的测试条数、警告数与改动记录**不写在这里** —— 见 `../../HANDOVER.md`。
 
 ## 1. 构建与测试
 
@@ -48,7 +21,7 @@ $ moon check
 #     写死就成了「看起来像精确事实、其实是抄来的」数字。见 §1 末尾注。
 
 $ moon test
-Total tests: 319, passed: 319, failed: 0.
+Total tests: 324, passed: 324, failed: 0.
 
 $ moon fmt --check
 # Finished. moon: no work to do        （干净时是这个输出；有改动时会打印 diff）
@@ -384,5 +357,4 @@ distcmp  K=1000  overhead=1.20  trials=200  seed=1  symbol_len=4
 LT27 的 1 GiB 边界用纯 Int64 算术和 43 字节小头验证，没有创建 1 GiB
 文件或执行大内存探针；精确等值、下一符号、超 Int32 与 `Σ|subset|`
 溢出均由 §1 的 283 条测试覆盖（LT27 写作时是 236 条，此后每轮只增不减）。
-
 

@@ -28,6 +28,8 @@ pub const LT_VERIFY_MAX_COUNT : Int32 = 4096
 
 pub fn accepted_keys(String) -> Array[String]
 
+pub fn command_aliases() -> Array[String]
+
 pub fn container_bytes_bound_msg(Int32, Int32) -> String
 
 pub fn container_size_bytes(Int32, Int32) -> Int64
@@ -65,6 +67,8 @@ pub fn join_ints(Array[Int32]) -> String
 pub fn metric_symbols_bound_msg(Int32) -> String
 
 pub fn missing_preview(Array[Int32], Int32) -> (String, Int32)
+
+pub fn normalize_command(String) -> String
 
 pub fn num_error(String, String, String) -> String
 

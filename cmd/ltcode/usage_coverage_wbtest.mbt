@@ -51,6 +51,10 @@ test "help mentions every key that accepted_keys allows" {
 test "help mentions no key that no subcommand accepts" {
   // 反向：help 里出现的 `--xxx` 必须是某个子命令真的接受的键，
   // 避免 help 承诺一个不存在的选项（比漏写更糟）。
+  //
+  // LT50 之后多了一类合法 token：**命令位**的别名（`--help`）。它不是任何
+  // 子命令的键，所以必须显式进白名单 —— 白名单直接读 `command_aliases()`，
+  // 而不是在这里抄一份字面量，否则加别名时这条测试会用"红"来催人抄第三份。
   let text = usage()
   let known : Array[String] = []
   for cmd in ["encode", "decode", "simulate", "curve", "distcmp"] {
@@ -58,6 +62,14 @@ test "help mentions no key that no subcommand accepts" {
       if !known.contains(key) {
         known.push(key)
       }
+    }
+  }
+  // 变量名不用 `alias`：它是保留字，会带一条 [0035] 警告（同一文件里我先踩过）。
+  for spelling in command_aliases() {
+    // 与下面的扫描器同形：剥掉两个前导 `-` 再比。
+    let name = spelling.clamped_view(start=2, end=spelling.length()).to_owned()
+    if !known.contains(name) {
+      known.push(name)
     }
   }
   for line in text.split("\n") {

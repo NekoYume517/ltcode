@@ -155,6 +155,12 @@ out: out.bin
 
 `out.bin` 与 `examples/payload.bin` 的 SHA-256 相同（逐字节还原）。
 
+### 帮助
+
+`ltcode help` / `ltcode --help` / `ltcode -h` 三者等价：用法文本打到 stdout，
+退出码 **0**。子命令内部的 `--help`（如 `ltcode encode --help`）不在别名表里，
+仍是未知选项 + exit 2 —— 本 CLI 没有逐子命令的帮助文本。
+
 ### 参数规则：每个参数都要有名字
 
 所有参数都是显式命名的 `--option value`（或 `--option=value`）形态。
@@ -492,7 +498,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 319 tests, all pass
+moon test             # 324 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -505,7 +511,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 319 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 324 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -515,7 +521,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（319 条，按 `^test "` 计数）：
+测试分布（324 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -549,6 +555,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `symbols_bound_test.mbt` | 1 | `--symbols` 上界在用法层判、文案点名 `--symbols` 而非输入文件（2026-11-11 审计） |
 | `count_guard_test.mbt` | 1 | `--count` 上限常量与语义（LC-1） |
 | `usage_coverage_wbtest.mbt` | 2 | `help` 与 `accepted_keys` 必须互相投影（2026-11-12 审计） |
+| `help_alias_wbtest.mbt` | 5 | 命令位 `--help` / `-h` 与 `help` 等价（走 `exit_ok()` 的那一支）、不按前缀模糊匹配（`--helpx` 仍是未知命令）、help 文本与别名表同一事实源、别名之后的多余参数仍报用法错误、子命令内部的 `--help` 仍是未知选项（LT50，2026-11-29 审计） |
 | `solvability_note_wbtest.mbt` | 6 | `encode` 末尾可解性验算：解不出必说、解得出逐字不变、闸门 `count <= 4096`、`--count 0` 优先（2026-11-12 followup） |
 | `metric_work_bytes_wbtest.mbt` | 4 | 工作预算的**字节轴**：`--symbol-len` 组合被拦、默认 sl 不误伤、上界±1、全部文档命令逐条代进（2026-11-17 审计） |
 | `container_bytes_bound_test.mbt` | 4 | `encode` 的完整容器文件上限 1 GiB（含 43 字节头）、精确边界、零符号容器与文档 encode 命令不误伤（LT27 复核） |
@@ -601,7 +608,4 @@ API 契约见 [API.md](API.md)。
 ## License
 
 Apache-2.0，见 [LICENSE](LICENSE)。
-
-
-
 

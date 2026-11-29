@@ -34,6 +34,11 @@ fn usage() -> String {
   sb.write_string("[--seed S] [--symbol-len N]\n")
   sb.write_string("  ltcode distcmp  --symbols K --overhead O [--trials T] ")
   sb.write_string("[--seed S] [--symbol-len N]\n")
+  // LT50（2026-11-29 审计，§33.5 第 6 条）：命令位上 `--help` / `-h` 与
+  // `help` 等价。修复前 `ltcode --help` 报 unknown command 并以 2 退出 ——
+  // 把用户最该免费拿到的东西算成错误，`set -e` 下 `ltcode --help | less`
+  // 会直接中断。
+  sb.write_string("  ltcode help     print this text (same as --help / -h)\n")
   sb.write_string("\n")
   // 可解性验算的边界必须出现在 help 里（LT1，2026-11-12 followup）：
   // `encode` 末尾会试解一次，但只在 `--count <= 4096` 时做。不写明的话
@@ -45,6 +50,9 @@ fn usage() -> String {
   sb.write_string("\n")
   sb.write_string("  exit 0 = ok, 1 = decode incomplete, 2 = usage, ")
   sb.write_string("3 = bad input\n")
+  sb.write_string(
+    "  note: help / -h in the command position print this and exit 0\n",
+  )
   sb.to_string()
 }
 
@@ -502,6 +510,34 @@ fn arg_error(msg : String) -> Unit {
 }
 
 ///|
+/// 命令位（`argv[1]`）接受、但**不是子命令**的那几个字面量（LT50，
+/// 2026-11-29 审计 §33.5 第 6 条）。
+///
+/// 单独开一张表而不是散进 `match`，理由与 `accepted_keys` 完全一样：
+/// `usage()` 的防漂移测试要能对着它做反向检查 —— help 文本里出现的每个
+/// `--xxx` 必须要么是某个子命令接受的键，要么在这张表里。
+///
+/// 表里带 `--` 前缀，是因为报错/文本要原样回显用户写下的东西；比较时走
+/// `normalize_command`，那里只认这三种拼法，不做前缀模糊匹配
+/// （`--helpx` 仍然是未知命令）。
+pub fn command_aliases() -> Array[String] {
+  ["--help", "-h"]
+}
+
+///|
+/// 把命令位的 token 归一成子命令名。`--help` / `-h` / `help` → `help`，
+/// 其余原样返回。
+///
+/// 单独提出来的理由：退出码本身在包内测不了（`@sys.exit`），但"该走哪个
+/// 分支"可以测 —— 与 `cli_test.mbt` 里 exit-code 语义那组用例同一套路。
+pub fn normalize_command(cmd : String) -> String {
+  match cmd {
+    "--help" | "-h" | "help" => "help"
+    _ => cmd
+  }
+}
+
+///|
 /// `@env.args()` 前面有几个元素不属于本程序。
 ///
 /// `@env.args()` 是**整个进程**的命令行。js 后端把解释器也算进去：`node` 是
@@ -534,7 +570,22 @@ fn main {
     exit_usage()
     return
   }
-  let cmd = argv[1]
+  let raw_cmd = argv[1]
+  // LT50：命令位上的 `--help` / `-h` 与 `help` 等价，exit 0。
+  //
+  // 修复前：`ltcode --help` 落到下面的 `_ =>` 分支，打印
+  // `ltcode: unknown command '--help'` 并以 **2** 退出。那不是用法错误，
+  // 是把"用户问了最该免费得到的东西"算成了错误 —— 任何把 `--help` 当通用
+  // 拼法的脚本（`set -e` + `ltcode --help | less`）都会在此中断。
+  //
+  // 契约里**不变**的部分：2 仍然等于用法错误（未知子命令、未知选项、缺项）。
+  // 变的只有一条：命令位写 `help` / `--help` / `-h` 三者等价，用法文本走
+  // stdout，退出码 0。
+  //
+  // 刻意**不做**的：子命令内部的 `--help`（`ltcode encode --help`）仍是未知
+  // 选项 + exit 2。本 CLI 没有逐子命令的帮助文本，给一个"看起来成功"的通用
+  // 帮助比报错更误导；那条报错文案本身已经写着去哪看（`run 'ltcode help'`）。
+  let cmd = normalize_command(raw_cmd)
   let args = parse_args(argv)
   // LT46（2026-11-27 审计）：重复 `--key` 在这里一次性拒绝。
   //
@@ -571,7 +622,11 @@ fn main {
       exit_ok()
     }
     _ => {
-      arg_error("unknown command '\{cmd}'")
+      // 回显**用户实际写的那个 token**（`raw_cmd`），不是归一后的名字 ——
+      // 归一表里没有的 token 本来就不会被改写，但这个位置不能靠"它不会被
+      // 改写"来兜底：一旦将来往 `normalize_command` 里加别名，用 `cmd`
+      // 回显就会指着一个用户没写过的词报错。
+      arg_error("unknown command '\{raw_cmd}'")
       println(usage())
       exit_usage()
     }
