@@ -749,17 +749,16 @@ pub fn container_bytes_bound_msg(count : Int32, symbol_len : Int32) -> String {
 }
 
 ///|
-/// `encode` 的**峰值工作集**守卫（LT30，2026-11-21 审计；LT47 修公式）。
+/// `encode` 的**峰值工作集**守卫（LT30，2026-11-21 审计；LT47 修公式；
+/// LT55 补源块一份）。
 ///
-/// 判据不是容器字节，而是同一次调用里同时活着的东西。**LT47 发现旧式子
-/// 只数了一份符号区**（实测峰值是它的 3.06 倍，闸门边界内 3134 MiB 对
-/// 声明 1024 MiB），现在是：
+/// 判据不是容器字节，而是同一次调用里同时活着的东西：
 ///
 /// ```text
-///   payload  +  43  +  3 × count × (4 + symbol_len)
-///                     └─ Encoder::symbol 的 work
-///                          + Bytes::from_array 的副本
-///                          + pack_container 的 out
+///   payload  +  (K + 1) × symbol_len  +  43  +  3 × count × (4 + symbol_len)
+///               └─ 源符号区 + 切块工作区       └─ Encoder::symbol 的 work
+///                                                 + Bytes::from_array 的副本
+///                                                 + pack_container 的 out
 /// ```
 ///
 /// 理由见 `@lib.encode_peak_bytes`；这里只负责把它变成一句人话。
@@ -769,16 +768,18 @@ pub fn encode_peak_bound_msg(
   payload_len : Int32,
   count : Int32,
   symbol_len : Int32,
+  k : Int32,
 ) -> String {
   let peak = @lib.encode_peak_bytes(
     payload_len.to_int64(),
     count.to_int64(),
     symbol_len.to_int64(),
+    k.to_int64(),
   ) catch {
     _ => LT_MAX_CONTAINER_BYTES + 1L
   }
   if peak > LT_MAX_CONTAINER_BYTES {
-    "--payload \{payload_len} with --count \{count} and symbol_len=\{symbol_len} needs \{peak} bytes of working set (payload + 43 + 3 x count x (4 + symbol_len)), above the limit of \{LT_MAX_CONTAINER_BYTES}; encode a smaller payload, lower --count, or raise --symbols so that each symbol is shorter"
+    "--payload \{payload_len} with --symbols \{k} --count \{count} and symbol_len=\{symbol_len} needs \{peak} bytes of working set (payload + (K + 1) x symbol_len + 43 + 3 x count x (4 + symbol_len)), above the limit of \{LT_MAX_CONTAINER_BYTES}; encode a smaller payload, lower --count, or raise --symbols so that each symbol is shorter"
   } else {
     ""
   }
@@ -933,16 +934,18 @@ fn cmd_encode(args : Args) -> Unit {
     }
     Some(d) => d
   }
-  // LT9 + LT30：预算轴是**峰值工作集** `payload + 43 + count × (4 +
-  // symbol_len)`，不是容器字节。LT9 只量容器，于是 `--count 0` 把这条轴
-  // 钉死在 43 字节（1.1 GiB 输入放行、峰值 2219.5 MiB）；`--symbols 1
-  // --count 2` 配 500 MiB 输入给出「合法容器」但峰值 4009.2 MiB。判据必须
-  // 在 `SourceBlock::from_bytes` 与 `enc.symbols` **之前** —— 那两个才是
+  // LT9 + LT30 + LT47 + LT55：预算轴是**峰值工作集**
+  // `payload + (K+1) × symbol_len + 43 + 3 × count × (4 + symbol_len)`，
+  // 不是容器字节。LT9 只量容器，于是 `--count 0` 把这条轴钉死在 43 字节
+  // （1.1 GiB 输入放行、峰值 2219.5 MiB）；`--symbols 1 --count 2` 配
+  // 500 MiB 输入给出「合法容器」但峰值 4009.2 MiB。判据必须在
+  // `SourceBlock::from_bytes` 与 `enc.symbols` **之前** —— 那两个才是
   // 分配点，拒绝的价值就在于一次都不分配（实测无守卫时 60 s、RSS 5.8 GB）。
   let bytes_msg = encode_peak_bound_msg(
     data.length(),
     count,
     symbol_len_ceil(data.length(), k),
+    k,
   )
   if !bytes_msg.is_empty() {
     arg_error(bytes_msg)
