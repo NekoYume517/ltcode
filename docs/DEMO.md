@@ -21,7 +21,7 @@ $ moon check
 #     写死就成了「看起来像精确事实、其实是抄来的」数字。见 §1 末尾注。
 
 $ moon test
-Total tests: 324, passed: 324, failed: 0.
+Total tests: 325, passed: 325, failed: 0.
 
 $ moon fmt --check
 # Finished. moon: no work to do        （干净时是这个输出；有改动时会打印 diff）

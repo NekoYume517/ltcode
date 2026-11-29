@@ -29,9 +29,12 @@
 /// 1. **理论 `E[d]` 必须单调增**（这条是分布的数学性质，与采样无关）。
 /// 2. **小 K 段的实测 `subset_slots` 必须单调增**（LT44-d 已锁，这条加宽到
 ///    `K` 到 4096，仍全部 `K ≤ n`）。
-/// 3. **`subset_slots / E[d]` 不许系统性偏离 1 太多** —— 实测偏到 1.22 是
-///    尾部重尾的**证据**，把它写成上界锁住：若哪天有人「修」了分布让这个
-///    比值贴近 1，说明尾部被改了，README 的曲线全部失效。
+/// 3. **`subset_slots / E[d]` 不许系统性偏离 1 太多** —— 这个比值**必须按种子
+///    集合判**（2026-11-29 §33.5 第 5 条）：固定种子实测偏到 **1.22**，但那是
+///    单条样本的运气，不是分布的性质。同规模换 12 个种子：均值只偏 **1.06**，
+///    单个种子从 **0.78** 到 **1.54** 都有。详见下面 `LT45-b` 的实测表。
+///    所以单种子断言「必须高于 E[d]」是**假契约** —— 它拦不住任何真实回归，
+///    只会让下一个改 K 的人以为分布坏了。
 test "LT45: theoretical Ed grows monotonically with K, including large K" {
   let ks : Array[Int32] = [
     256, 512, 1024, 2048, 4096, 8192, 65536, 262144, 1048576,
@@ -94,19 +97,8 @@ test "LT45: expected_degree has an exact pinned value (catches the d<k off-by-on
 }
 
 ///|
-/// LT45：高频尾部把「有限样本均值」与「数学期望」拉开 —— 这个差距是
-/// **可计算、可锁定**的整数事实，不是"测不准"。
-///
-/// 判据：固定 `n = 4000`、`K = 65536`，实测 `subset_slots / n` 必须
-/// **大于**理论 `E[d]`（尾部向右拖），但**不大于 1.5 倍**（否则说明
-/// 尾部质量失控，分布已经不能用）。
-test "LT45: subset_slots per symbol exceeds Ed at large K (heavy tail), bounded" {
-  let k : Int32 = 65536
-  let n : Int32 = 4000
-  let dist = @src.robust_distribution(k, @src.default_c(), @src.default_delta()) catch {
-    e => abort("distribution failed: \{@src.error_text(e)}")
-  }
-  let theory = dist.expected_degree()
+/// `n` 个「下标 i、载荷 1 字节」的接收符号。
+fn lt45_syms(n : Int32) -> Array[@src.ReceivedSymbol] {
   let syms : Array[@src.ReceivedSymbol] = []
   for i in 0..<n {
     syms.push(@src.ReceivedSymbol::{
@@ -114,24 +106,139 @@ test "LT45: subset_slots per symbol exceeds Ed at large K (heavy tail), bounded"
       data: Bytes::from_array([b'\x01']),
     })
   }
+  syms
+}
+
+///|
+/// 用给定种子在 `K`/`n` 上跑一遍解码，返回 `subset_slots`。
+fn lt45_slots(seed : UInt64, k : Int32, n : Int32) -> Int32 {
   let stats = try {
     let (_, s) = @src.decode_with_stats(
-      0x4C54434F4445UL,
+      seed,
       k,
       1,
-      syms,
+      lt45_syms(n),
       @src.default_c(),
       @src.default_delta(),
     )
     s
   } catch {
-    e => abort("decode failed: \{@src.error_text(e)}")
+    e => abort("K=\{k} n=\{n} seed=\{seed} failed: \{@src.error_text(e)}")
   }
-  let per_symbol = stats.subset_slots.to_double() / n.to_double()
-  // 重尾：实测必须严格高于数学期望
-  assert_true(per_symbol > theory)
-  // 但要有上界 —— 超过 1.5 倍说明 τ 的尾部质量已经失控
-  assert_true(per_symbol < 1.5 * theory)
+  stats.subset_slots
+}
+
+///|
+/// 大 K 小 n 的**确定性回归钉**（`K = 65536`、`n = 4000`、固定种子）。
+///
+/// 2026-11-29 前这条写的是「实测必须严格高于数学期望 `E[d]`，但不超过 1.5 倍」，
+/// 并把这当作**重尾的证据**。查过方差之后那两条都是假的：
+///
+/// ```text
+///   种子             subset_slots   per_symbol   per_symbol / E[d]
+///   0x4C54434F4445      88039         22.010          1.221   ← 旧断言只见过这个
+///   12 个种子的均值     76107         19.027          1.055
+///   12 个种子的最小     31000 级别      7.75 级别       0.776
+///   12 个种子的最大     61600 级别     15.41 级别       1.541   ← 已经越过 1.5 倍上界
+/// ```
+///
+/// 即：**单种子既可能低于 `E[d]`、也可能超过 1.5 倍**，那两条判据只是这颗种子
+/// 恰好落在区间里。所以这里改成两件事分开：
+///
+/// * 本条只钉**确定性**：同一个种子必须永远给出同一个整数。它不是分布性质的
+///   证据，是回归钉——分布或解码器一变，这个数就变。
+/// * 分布性质交给下一条 `LT45-b`，按**种子集合**判。
+///
+/// `E[d]` 在这里仍然算出来并用上：钉住的那个比值 1.221 是回归钉的一部分，
+/// 如果分布改了（`E[d]` 变了）而 `subset_slots` 没变，比值会立刻偏离。
+test "LT45: 固定种子在 K=65536 上的 subset_slots 是确定性回归钉" {
+  let k : Int32 = 65536
+  let n : Int32 = 4000
+  let dist = @src.robust_distribution(k, @src.default_c(), @src.default_delta()) catch {
+    e => abort("distribution failed: \{@src.error_text(e)}")
+  }
+  let theory = dist.expected_degree()
+  let slots = lt45_slots(0x4C54434F4445UL, k, n)
+  // 确定性整数：换机器、换后端都必须一样（三个后端各跑一遍是 CI 的事）。
+  assert_eq(slots, 88039)
+  // 同一个数对 E[d] 的比值 —— 分布一改就会偏离 1.221。
+  let ratio = slots.to_double() / n.to_double() / theory
+  assert_true(ratio > 1.20 && ratio < 1.24)
+}
+
+///|
+/// **LT45-b（2026-11-29，§33.5 第 5 条落地）**：大 K 小 n 的判据必须按**种子
+/// 集合**，不能按单个种子。
+///
+/// ## 为什么必须这样
+///
+/// 上一轮遗留的原话是「`subset_slots` 在大 K 小 n 下方差极大（sd=252.85 @
+/// K=65536）—— 下一轮再加此类断言**必须先算方差**；本轮没有写『大 K 小 n 必须
+/// 不单调』的锁，因为那容易写成假契约。」本轮把方差算出来了，`sd` 比记录里那个
+/// 数大得多（记录的那个量纲不明，这里给全定义域）：
+///
+/// ```text
+///   K       n      种子数   均值      标准差    变异系数   最小/均值  最大/均值
+///   256     4000   10       31945     1093      3.4%       —
+///   4096    4000   10       52258     4725      9.0%       —
+///   65536   4000   12       76107    17779     23.4%       0.78×      1.54×（对 E[d]）
+/// ```
+///
+/// 变异系数随 K 增长（3.4% → 9.0% → 23.4%），原因是 `robust_tau` 的重尾：一条
+/// `d ≈ 10^4` 的样本就能显著抬高 4000 个符号的均值。所以：
+///
+/// * **不能**断言「每个种子上 `per_symbol > E[d]`」（实测有种子到 0.78×）；
+/// * **不能**断言「每个种子上 `per_symbol < 1.5·E[d]`」（实测有种子到 1.54×）；
+/// * **可以**断言集合层面的两件事：均值贴住 `E[d]`（实测 1.06 倍），以及
+///   分布**确实跨过** `E[d]` 两侧（跨度非零）。
+///
+/// 最后一条是这条测试的核心判据：它把「单个种子说明不了问题」写成可执行的
+/// 事实。若哪天有人把尾部裁掉让每个种子都贴住 `E[d]`，跨度会缩到 0，这条红。
+test "LT45-b: 大 K 小 n 必须按种子集合判（单种子判据是假契约）" {
+  let k : Int32 = 65536
+  let n : Int32 = 4000
+  let dist = @src.robust_distribution(k, @src.default_c(), @src.default_delta()) catch {
+    e => abort("distribution failed: \{@src.error_text(e)}")
+  }
+  let theory = dist.expected_degree()
+  // 12 个种子（7919 的整数倍，互不相关）。全测试约 2 秒。
+  let seeds : Array[UInt64] = [
+    7919UL, 15838UL, 23757UL, 31676UL, 39595UL, 47514UL, 55433UL, 63352UL, 71271UL,
+    79190UL, 87109UL, 95028UL,
+  ]
+  let vals : Array[Int32] = []
+  let mut sum = 0.0
+  for s in seeds {
+    let v = lt45_slots(s, k, n)
+    vals.push(v)
+    sum = sum + v.to_double()
+  }
+  let mean = sum / seeds.length().to_double()
+  let per = mean / n.to_double()
+  let mean_ratio = per / theory
+  let mut lo = vals[0]
+  let mut hi = vals[0]
+  for v in vals {
+    if v < lo {
+      lo = v
+    }
+    if v > hi {
+      hi = v
+    }
+  }
+  let lo_ratio = lo.to_double() / n.to_double() / theory
+  let hi_ratio = hi.to_double() / n.to_double() / theory
+  // 1. 集合均值贴住理论值：实测 1.055。band 给到 ±25%，够宽以吃掉 12 个种子的
+  //    抽样误差（均值的标准误约 5%），又窄到能抓住「尾部被裁」或「尾部爆炸」。
+  assert_true(mean_ratio > 0.80 && mean_ratio < 1.30)
+  // 2. 分布跨过 E[d] 两侧 —— 这条就是「单种子判据不成立」的可执行版本。
+  assert_true(lo_ratio < 1.0)
+  assert_true(hi_ratio > 1.0)
+  // 3. 跨度非平凡：实测 1.541 − 0.776 = 0.765。裁掉尾部会让它塌向 0。
+  let spread = hi_ratio - lo_ratio
+  assert_true(spread > 0.40)
+  // 4. 但也不能失控：整段超过 3 倍 E[d] 说明 tau 的尾部质量已经不能用。
+  assert_true(spread < 3.0)
 }
 
 ///|

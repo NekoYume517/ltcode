@@ -498,7 +498,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 324 tests, all pass
+moon test             # 325 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -511,7 +511,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 324 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 325 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -521,7 +521,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（324 条，按 `^test "` 计数）：
+测试分布（325 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -580,7 +580,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `malformed_header_test.mbt` | 7 | 恶意声明头**主动构造**矩阵：字段互相矛盾、`count_max` 整除边界、符号体短一字节、尾部多一字节、体积超限在分配前拒、K=max 单符号（LT41，2026-11-28 审计） |
 | `decode_complexity_test.mbt` | 3 | 解码复杂度**线性**的零噪声判据：`count` 翻倍时 `subset_slots`/`xor_bytes` 只约翻倍（区间 [1.5,2.4]，排除平方）、`symbol_len` 翻倍时 `xor_bytes` 翻倍（字节量纲）、`K=1` 时 `subset_slots` 精确等于 Σ\|subset\|（LT44，2026-11-29 审计） |
 | `decode_cost_shape_test.mbt` | 3 | 代价**形状**：`subset_slots` 随 K 单调增（CSR 建表成本）、`xor_bytes` 只随剥皮推进而涨（推不动就塌）、四个计数器跨调用逐值确定（LT44，2026-11-29 审计） |
-| `subset_slots_large_k_test.mbt` | 4 | 31.8 遗留的边界：`subset_slots` 的单调性跑到 `K=1e6`（`n=4000` 固定）、理论 `E[d]` 单调到 1e6、重尾导致实测 per-symbol 度数高于 `E[d]` 22%（上界 1.5 倍）、`expected_degree` 在 `K=65536/1024/2` 上点名精确值（LT45，2026-11-27 审计） |
+| `subset_slots_large_k_test.mbt` | 5 | 单调性跑到 `K=1e6`、`E[d]` 精确值、固定种子回归钉（88039）、大 K 小 n 按种子集合判（单种子判据已证伪；实测单种子 0.78×–1.54× E[d]）（LT45） |
 | `error_dimension_audit_test.mbt` | 3 | 遍历**全部 15 个**错误变体的渲染，断言每个数字都带单位或主语（裸数字为空）；变体清单与 `lt_error_variant_count()` 对账；比较类渲染单位必须贴数字（LT43，2026-11-29 审计） |
 | `truncated_symbol_unit_test.mbt` | 4 | 截断错误文案的**量纲**：符号条数分支点名 `symbol(s)` 而字节分支仍说 `bytes`、两个分支文案必须不同、`got {n} of {m}` 数值锚点（LT42，2026-11-28 审计） |
 | `payload_len_zero_test.mbt` | 2 | `payload_len=0` 的伪造容器必须报错（LT21）、零符号容器与非零载荷不受影响（2026-11-17 审计） |
