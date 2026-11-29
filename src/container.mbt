@@ -338,31 +338,53 @@ fn Reader::bytes(self : Reader, n : Int32) -> Bytes raise LtError {
 }
 
 ///|
-/// 序列化一个编码文件。
-pub fn pack_container(
-  block : SourceBlock,
-  seed : UInt64,
-  payload : Bytes,
-  c : Double,
-  delta : Double,
-  symbols : Array[Symbol],
-) -> Bytes raise LtError {
-  // ── 前置校验（LT20，2026-11-17 审计）────
-  //
-  // 修复前这里什么都不查，于是库用户能写出一份**自己的解码器必然拒绝**的
-  // 容器：`payload.length() > K x symbol_len` 会被 `unpack_container` 的
-  // `payload_len` 域校验直接判死；符号体长度与头部 `symbol_len` 不一致会被
-  // `decode_with_stats` 的 `TruncatedSymbol` 判死。两者都是「写得出、读不回」
-  // —— 与 LT-I（`--count 0` 写出的头被自己的解码器拒）同族，只是入口在库。
-  //
-  // CLI 路径本来就自洽（同一份 `data` 既切块又算哈希），所以这条校验对
-  // `cmd_encode` 是恒真的；它挡的是绕过 CLI 直接调库的用法。
-  //
-  // ── 手工 SourceBlock 的头部字段（LT25，2026-11-19 审计）────
-  //
-  // SourceBlock 是 pub(all)，调用者可以绕过 new/from_bytes 直接填字段。
-  // K 与 symbol_len 会原样进入容器头，因此写侧必须复核 unpack 的域，不能
-  // 假设它们一定来自正常构造器；否则 oversized K 会写出自己读不回的容器。
+/// 大端写 u32 到 `out[pos .. pos+4)`（`FixedArray` 版本，就地写）。
+///
+/// 与 `put_u32` 是**同一段编码逻辑的两份落点**（一个 push 进 `Array`、一个
+/// 按下标写 `FixedArray`），不是两份语义 —— 流式容器要一次性开出正好的
+/// 缓冲区，不能先 push 再拷。两版的一致性由 `src/pack_streaming_test.mbt`
+/// 的逐字节等价判据锁定（它比的是整份容器，含这里写的每个字段）。
+fn put_u32_at(out : FixedArray[Byte], pos : Int32, v : Int32) -> Unit {
+  let u = v.reinterpret_as_uint()
+  out[pos] = ((u >> 24) & 0xFF).to_byte()
+  out[pos + 1] = ((u >> 16) & 0xFF).to_byte()
+  out[pos + 2] = ((u >> 8) & 0xFF).to_byte()
+  out[pos + 3] = (u & 0xFF).to_byte()
+}
+
+///|
+/// 头部两个参数域字节的**量化后**取值（`c_q` / `delta_q`，即真正写进
+/// 容器的两个 `Byte`）。
+priv struct PackParamImage {
+  c_q : Int32
+  delta_q : Int32
+}
+
+///|
+/// pack 前置校验第一段：源块域（LT20 + LT25）。
+///
+/// 两种入口（`pack_container` 与 `pack_container_streaming`）**共用这一份**。
+/// 抽出来不是洁癖：两条路径的逐字节等价判据只覆盖**合法**输入，越界输入的
+/// 结论必须由共享实现保证，否则「同一个坏输入在两条入口上得到不同错误」这种
+/// 漂移没有任何测试能挡住。
+///
+/// ── 修复前的形状（LT20，2026-11-17 审计）────
+///
+/// 修复前这里什么都不查，于是库用户能写出一份**自己的解码器必然拒绝**的
+/// 容器：`payload.length() > K x symbol_len` 会被 `unpack_container` 的
+/// `payload_len` 域校验直接判死；符号体长度与头部 `symbol_len` 不一致会被
+/// `decode_with_stats` 的 `TruncatedSymbol` 判死。两者都是「写得出、读不回」
+/// —— 与 LT-I（`--count 0` 写出的头被自己的解码器拒）同族，只是入口在库。
+///
+/// CLI 路径本来就自洽（同一份 `data` 既切块又算哈希），所以这条校验对
+/// `cmd_encode` 是恒真的；它挡的是绕过 CLI 直接调库的用法。
+///
+/// ── 手工 SourceBlock 的头部字段（LT25，2026-11-19 审计）────
+///
+/// SourceBlock 是 pub(all)，调用者可以绕过 new/from_bytes 直接填字段。
+/// K 与 symbol_len 会原样进入容器头，因此写侧必须复核 unpack 的域，不能
+/// 假设它们一定来自正常构造器；否则 oversized K 会写出自己读不回的容器。
+fn pack_check_block(block : SourceBlock) -> Unit raise LtError {
   if block.k < 1 || block.symbol_len < 1 {
     raise LtError::EmptySource
   }
@@ -374,18 +396,27 @@ pub fn pack_container(
     Ok(_) => ()
     Err(e) => raise e
   }
-  // ── 零长载荷（LT23，2026-11-17-b 审计）────
-  //
-  // LT21 把 `unpack_container` 的 `payload_len` 域收到 `1 ..=`，并在文案里
-  // 断言「the encoder cannot produce a container with a zero-length payload
-  // … so this header can only come from hand-crafted bytes」。那句话在库层
-  // 是**假的**：本函数收 `Bytes::make(0)`（`0 > limit` 为假），于是照样写出
-  // `payload_len = 0` 的头，再被自己的 unpack 判死，报文还反过来告诉用户
-  // 「这份头只可能来自手工字节」—— 而它就是本函数刚写出来的。
-  //
-  // 下界 1 与 `unpack_container` 用同一个判据，理由也与它同源：空输入在
-  // `SourceBlock::from_bytes` 就被 `EmptySource` 拒，编码器**产不出**这种
-  // 容器，所以这里也只能按空输入报。
+}
+
+///|
+/// pack 前置校验第二段：载荷域（LT23）。
+///
+/// ── 零长载荷（LT23，2026-11-17-b 审计）────
+///
+/// LT21 把 `unpack_container` 的 `payload_len` 域收到 `1 ..=`，并在文案里
+/// 断言「the encoder cannot produce a container with a zero-length payload
+/// … so this header can only come from hand-crafted bytes」。那句话在库层
+/// 是**假的**：本函数收 `Bytes::make(0)`（`0 > limit` 为假），于是照样写出
+/// `payload_len = 0` 的头，再被自己的 unpack 判死，报文还反过来告诉用户
+/// 「这份头只可能来自手工字节」—— 而它就是本函数刚写出来的。
+///
+/// 下界 1 与 `unpack_container` 用同一个判据，理由也与它同源：空输入在
+/// `SourceBlock::from_bytes` 就被 `EmptySource` 拒，编码器**产不出**这种
+/// 容器，所以这里也只能按空输入报。
+fn pack_check_payload(
+  block : SourceBlock,
+  payload : Bytes,
+) -> Unit raise LtError {
   if payload.length() == 0 {
     raise LtError::EmptySource
   }
@@ -398,50 +429,90 @@ pub fn pack_container(
       limit.to_uint64(),
     )
   }
-  for s in symbols {
-    if s.data.length() != block.symbol_len {
-      raise LtError::SymbolLengthMismatch(block.symbol_len, s.data.length())
-    }
-  }
-  // ── 参数闸门（LT24 + LT29，2026-11-17-b / 2026-11-21 审计）────
-  //
-  // LT24 修的是**非有限**值（`c = inf` 被写成 `c_q = 255`、`c = nan` 写出
-  // `c_q = 0`）。但有限而越像的参数仍然漏过去：`c = 0.004` → `c_q = 0`、
-  // `delta = 0.004` → `delta_q = 0`、`delta = 1.01` → `delta_q = 101`。
-  // 这些头被 `unpack_container` 当场拒绝，而同一个 `(c, delta)` 交给
-  // `Encoder::new` 会立刻 `ParamOutOfImage` —— 同一个参数在两条写入口上
-  // 得到**相反**结论，且 pack 那一侧产出「写得出、读不回」的文件
-  // （LT20/LT23/LT24 同族）。
-  //
-  // LT29 的修法：pack 走**编码入口同一份**闸门 `quantized_pair`
-  // （非有限 → `DistributionNotNormalized`；量化后落不进 `[1, 255]`/
-  // `[1, 100]` → `ParamOutOfImage`；进像则钳位成网格值）。因此
-  // `Encoder::new` 接受的 `(c, delta)` 集合与这里是**同一个集合**，
-  // 写出的 `c_q`/`delta_q` 也必然是 `Encoder::new` 实际拿去建分布的量化值。
+}
+
+///|
+/// pack 前置校验第三段：参数闸门（LT24 + LT29）。
+///
+/// LT24 修的是**非有限**值（`c = inf` 被写成 `c_q = 255`、`c = nan` 写出
+/// `c_q = 0`）。但有限而越像的参数仍然漏过去：`c = 0.004` → `c_q = 0`、
+/// `delta = 0.004` → `delta_q = 0`、`delta = 1.01` → `delta_q = 101`。
+/// 这些头被 `unpack_container` 当场拒绝，而同一个 `(c, delta)` 交给
+/// `Encoder::new` 会立刻 `ParamOutOfImage` —— 同一个参数在两条写入口上
+/// 得到**相反**结论，且 pack 那一侧产出「写得出、读不回」的文件
+/// （LT20/LT23/LT24 同族）。
+///
+/// LT29 的修法：pack 走**编码入口同一份**闸门 `quantized_pair`
+/// （非有限 → `DistributionNotNormalized`；量化后落不进 `[1, 255]`/
+/// `[1, 100]` → `ParamOutOfImage`；进像则钳位成网格值）。因此
+/// `Encoder::new` 接受的 `(c, delta)` 集合与这里是**同一个集合**，
+/// 写出的 `c_q`/`delta_q` 也必然是 `Encoder::new` 实际拿去建分布的量化值。
+fn pack_param_image(c : Double, delta : Double) -> PackParamImage raise LtError {
   let (qc, qdelta) = match quantized_pair(c, delta) {
     Err(e) => raise e
     Ok(pair) => pair
   }
-  // LT27：完整文件（含 43 字节头）先过读写共用预算，再写任何符号。
-  check_container_budget(
-    symbols.length().to_int64(),
-    block.symbol_len.to_int64(),
-  )
-  let out : Array[Byte] = []
+  { c_q: quantize_param(qc), delta_q: quantize_param(qdelta), }
+}
+
+///|
+/// 写 43 字节固定头（大端、定长）。两条 pack 路径共用**同一个**写头实现，
+/// 因此「streaming 版与 array 版的头部逐字节相同」不靠测试兜，靠结构。
+fn write_header(
+  out : Array[Byte],
+  block : SourceBlock,
+  seed : UInt64,
+  payload : Bytes,
+  image : PackParamImage,
+  count : Int32,
+) -> Unit {
   for m in container_magic {
     out.push(m)
   }
   out.push(container_version.to_byte())
   // 写的是**闸门归一后**的网格值（不是原始入参）：对网格点逐位不变，
   // 对越像但钳位进像的输入（`c = 1000`）与 `Encoder::new` 用的是同一个 2.55。
-  out.push(quantize_param(qc).to_byte())
-  out.push(quantize_param(qdelta).to_byte())
+  out.push(image.c_q.to_byte())
+  out.push(image.delta_q.to_byte())
   put_u32(out, block.k)
   put_u64(out, seed)
   put_u32(out, block.symbol_len)
   put_u64(out, payload.length().to_uint64())
   put_u64(out, payload_hash(payload))
-  put_u32(out, symbols.length())
+  put_u32(out, count)
+}
+
+///|
+/// 序列化一个编码文件。
+///
+/// 前置校验被拆成三段共享函数（`pack_check_block` / `pack_check_payload` /
+/// `pack_param_image`），**顺序与原实现逐条一致**（源块 → 载荷 → 符号体
+/// 长度 → 参数 → 预算）：多错并存时先报哪个由顺序决定，既有用例按同一顺序
+/// 断言。拆分是 LT-53 为让流式入口拿到同一份校验而做的代码搬移，行为不变
+/// —— `pack_*_test.mbt` 全绿是这段搬移的判据。
+pub fn pack_container(
+  block : SourceBlock,
+  seed : UInt64,
+  payload : Bytes,
+  c : Double,
+  delta : Double,
+  symbols : Array[Symbol],
+) -> Bytes raise LtError {
+  pack_check_block(block)
+  pack_check_payload(block, payload)
+  for s in symbols {
+    if s.data.length() != block.symbol_len {
+      raise LtError::SymbolLengthMismatch(block.symbol_len, s.data.length())
+    }
+  }
+  let image = pack_param_image(c, delta)
+  // LT27：完整文件（含 43 字节头）先过读写共用预算，再写任何符号。
+  check_container_budget(
+    symbols.length().to_int64(),
+    block.symbol_len.to_int64(),
+  )
+  let out : Array[Byte] = []
+  write_header(out, block, seed, payload, image, symbols.length())
   for s in symbols {
     put_u32(out, s.index)
     for i = 0; i < s.data.length(); i = i + 1 {
@@ -449,6 +520,91 @@ pub fn pack_container(
     }
   }
   Bytes::from_array(out)
+}
+
+///|
+/// **流式**序列化：符号体直接算进最终容器的那一段，中途不物化任何符号。
+///
+/// ## 与 `pack_container` 的关系
+///
+/// 两条路径**并存**：`pack_container` 保持原样（它上面挂着 LT47 的 3 倍峰值
+/// 判据与一批错误路径用例），本函数是它的**逐字节等价**替代，差别只在内存。
+///
+/// ```text
+///   pack_container            payload + K×symbol_len + 3 × body
+///   pack_container_streaming  payload + K×symbol_len + 1 × body
+///   body = count × (4 + symbol_len)
+/// ```
+///
+/// 3 → 1 的来源正好是 `Encoder::symbol` 的两块分配（`work: FixedArray[Byte]`
+/// 与出参 `Bytes::from_array(work)`，后者又拷一份）加 `pack_container` 的
+/// `out` 一份。这里只有最终容器一份：`FixedArray::make` 一次开出正好的长度、
+/// 头部与符号体就地写、最后 `unsafe_reinterpret_as_bytes` **零拷贝**交出去。
+/// 最后这一步是关键 —— 用 `Bytes::from_array` 收尾就等于再拷一份，峰值回到 2 倍。
+///
+/// ## 等价判据（可自动验证）
+///
+/// ```text
+/// pack_container_streaming(enc, payload, c, d, first, count)
+///   == pack_container(enc.block, enc.seed, payload, c, d, enc.symbols(first, count))
+/// ```
+///
+/// `seed` 与源块取自 `Encoder` 本身，因此不存在「容器头写了一个 seed、
+/// 符号却按另一个 seed 抽的子集」这种自相矛盾的输入 —— 那正是
+/// `pack_container` 的签名允许、而这里不允许的形状。网格化判据见
+/// `src/pack_streaming_test.mbt`（`K × count × symbol_len` 三轴）。
+///
+/// 符号序号轴：`first_index` 必须是 `0 ..= Int32 上限` 内的**非负**值，
+/// 且 `first_index + count - 1` 不得越过 `MAX_ARRAY_LENGTH` —— 容器头里
+/// 的 index 是 u32，写进去一个负数会让解码端读到 4294967295 而「合法地」
+/// 重建出一个并不存在的子集。
+pub fn pack_container_streaming(
+  enc : Encoder,
+  payload : Bytes,
+  c : Double,
+  delta : Double,
+  first_index : Int32,
+  count : Int32,
+) -> Bytes raise LtError {
+  let block = enc.block
+  pack_check_block(block)
+  pack_check_payload(block, payload)
+  let image = pack_param_image(c, delta)
+  // 与 array 路径同一个体积闸门，且**在分配之前**：拒绝的价值是一次都不分配。
+  check_container_budget(count.to_int64(), block.symbol_len.to_int64())
+  let last_index = first_index.to_int64() + count.to_int64() - 1L
+  if first_index < 0 || last_index > MAX_ARRAY_LENGTH {
+    raise LtError::ResourceLimitExceeded(
+      "symbol_index",
+      if first_index < 0 {
+        first_index.to_int64()
+      } else {
+        last_index
+      },
+      MAX_ARRAY_LENGTH,
+    )
+  }
+  let body = block.symbol_len.to_int64() + 4L
+  let total = checked_allocation_length(
+    "container_bytes",
+    CONTAINER_HEADER_BYTES + body * count.to_int64(),
+  )
+  let out : FixedArray[Byte] = FixedArray::make(total, b'\x00')
+  // 头部走共享实现：先落进一个 43 字节的小 `Array`，再整段拷进 `out`。
+  // 这点临时内存是个常数（43 字节），换来的是「头部只有一份实现」。
+  let header : Array[Byte] = []
+  write_header(header, block, enc.seed, payload, image, count)
+  for i = 0; i < header.length(); i = i + 1 {
+    out[i] = header[i]
+  }
+  let mut pos = header.length()
+  for i = 0; i < count; i = i + 1 {
+    let index = first_index + i
+    put_u32_at(out, pos, index)
+    enc.write_symbol_body(index, out, pos + 4)
+    pos = pos + body.to_int()
+  }
+  FixedArray::unsafe_reinterpret_as_bytes(out)
 }
 
 ///|

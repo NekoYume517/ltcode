@@ -175,6 +175,22 @@ fn xor_into(dst : FixedArray[Byte], src : Bytes) -> Unit {
 }
 
 ///|
+/// 逐字节 XOR 累加到 `dst[at .. at+len)`：`dst[at..] ^= src`。
+///
+/// 与 `xor_into` 同一条契约（长度不等时只处理较短的一段，不做静默扩展），
+/// 只是起点由调用方给。存在的理由是**流式容器**（LT-53）：符号体直接写进
+/// 最终容器的那一段，不再需要一块 `symbol_len` 的临时工作区 —— 那块工作区
+/// 正是 `pack_container` 三份内存里的一份。
+fn xor_into_at(dst : FixedArray[Byte], at : Int32, src : Bytes) -> Unit {
+  let room = dst.length() - at
+  let m = src.length()
+  let limit = if m < room { m } else { room }
+  for i = 0; i < limit; i = i + 1 {
+    dst[at + i] = dst[at + i] ^ src[i]
+  }
+}
+
+///|
 /// 一个编码符号：`(index, data)`。
 ///
 /// `index` 是它在流中的序号 —— 编码符号的**子集只由 `(seed, index)` 决定**，

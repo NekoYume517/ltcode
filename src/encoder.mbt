@@ -188,6 +188,35 @@ pub fn Encoder::symbol(self : Encoder, index : Int32) -> Symbol {
 }
 
 ///|
+/// 把编码符号 `index` 的**符号体**就地写进 `out[at .. at+symbol_len)`。
+///
+/// 与 `Encoder::symbol` 的差别只有一个：不分配 `symbol_len` 的临时工作区，
+/// 也不产出 `Bytes` 出参 —— 累加目标就是调用方最终要交出去的那块缓冲区。
+/// 这是 `pack_container_streaming` 能把峰值从 3 份符号区压到 1 份的全部原因。
+///
+/// 写法与 `symbol` 逐字对应（先清零、再按 `subset_for` 的顺序对每个源符号
+/// 做原地 XOR）。XOR 与顺序无关，因此两条路径的结果必然相同；逐字节等价
+/// 仍由 `src/pack_streaming_test.mbt` 的网格判据锁定，不靠这句注释。
+///
+/// 私有：`at + symbol_len <= out.length()` 是调用方的不变量（容器布局保证），
+/// 公开出去就等于给一个越界即 panic 的入口。
+fn Encoder::write_symbol_body(
+  self : Encoder,
+  index : Int32,
+  out : FixedArray[Byte],
+  at : Int32,
+) -> Unit {
+  let idx = subset_for(self.seed, index, self.block.k, self.dist)
+  let n = self.block.symbol_len
+  for i = 0; i < n; i = i + 1 {
+    out[at + i] = b'\x00'
+  }
+  for j in idx {
+    xor_into_at(out, at, self.block.sources[j])
+  }
+}
+
+///|
 /// 批量生成 `count` 个编码符号，序号从 `first_index` 起。
 ///
 /// `first_index` 存在的意义：接收方在丢包后要「接着发」，序号不能重头开始 ——
