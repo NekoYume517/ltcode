@@ -14,7 +14,9 @@ pub const MAX_CONTAINER_BYTES : Int64 = 1_073_741_824
 
 pub fn check_container_budget(Int64, Int64) -> Unit raise LtError
 
-pub fn check_encode_budget(Int64, Int64, Int64) -> Unit raise LtError
+pub fn check_encode_budget(Int64, Int64, Int64, Int64) -> Unit raise LtError
+
+pub fn check_encode_budget_streaming(Int64, Int64, Int64, Int64) -> Unit raise LtError
 
 pub fn checked_allocation_length(String, Int64) -> Int32 raise LtError
 
@@ -50,7 +52,9 @@ pub fn distribute_from_array(Int32, Array[Double]) -> Distribution raise LtError
 
 pub fn distribution_comparison(Int32, Double, Int32, UInt64, Int32) -> Array[(String, CurvePoint)] raise LtError
 
-pub fn encode_peak_bytes(Int64, Int64, Int64) -> Int64 raise LtError
+pub fn encode_peak_bytes(Int64, Int64, Int64, Int64) -> Int64 raise LtError
+
+pub fn encode_peak_bytes_streaming(Int64, Int64, Int64, Int64) -> Int64 raise LtError
 
 pub fn encode_symbol(UInt64, Int32, Array[Bytes]) -> Bytes raise LtError
 
@@ -133,6 +137,8 @@ pub fn run_trial(Int32, Double, UInt64, Int32, Double, Double) -> TrialOutcome r
 pub fn run_with_distribution(Distribution, Int32, Double, Int32, UInt64, Int32) -> CurvePoint raise LtError
 
 pub fn sample_degree(Ltrng, Int32, Double, Double) -> Int32 raise LtError
+
+pub fn source_block_bytes(Int64, Int64) -> Int64 raise LtError
 
 pub fn splitmix64(UInt64) -> UInt64
 
