@@ -537,7 +537,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 343 tests, all pass
+moon test             # 344 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -550,7 +550,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 343 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 344 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -560,7 +560,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（343 条，按 `^test "` 计数）：
+测试分布（344 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -634,6 +634,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `container_payload_len_decode_test.mbt` | 2 | `decode_verified` 拒绝零/超长 `payload_len`，不再用裁切后的哈希制造 `Complete` 假成功（LT26，2026-11-19 审计） |
 | `resource_budget_test.mbt` | 6 | body/file 分离、完整文件 1 GiB 精确边界、负值/超 Int32 标量、`Σ|subset|` 与 decoded_bytes 转换、43 字节小头在读符号前拒绝（LT27，2026-11-20 审计） |
 | `encoder_source_block_test.mbt` | 3 | 手工 `SourceBlock` 少源/多源/源长不齐被 Encoder 拒绝，合法手工块逐字节兼容（LT28，2026-11-20 审计） |
+| `pack_grid_golden_test.mbt` | 1 | 流式打包网格的**绝对字节黄金摘要**：42 个 (len, K) 组合 × 10 个 (count, first_index) 单元的 FNV-1a 串一并以 inspect 落成本文件里的 42 行表 —— 锁的是绝对字节，不是「两条路径彼此相等」（后者两条一起漂就失效）。格式一变 moon test -u 给出逐行 diff（LT-64，2026-11-30 审计） |
 | `pack_streaming_test.mbt` | 4 | `pack_container_streaming` 与 `pack_container` **逐字节等价**：K × count × symbol_len × first_index 420 格网格（整份容器逐字节比，不是长度或解出来一样）、端到端读回、越界输入两条路径报同一个错误、序号轴越界拒写（LT-53，2026-11-29 审计） |
 
 详细的方法与踩过的坑见 [docs/implementation.md](docs/implementation.md)，
