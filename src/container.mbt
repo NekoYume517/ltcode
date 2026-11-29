@@ -483,13 +483,109 @@ fn write_header(
 }
 
 ///|
+/// **显式**核对：`symbols` 是否真的由这台机器将要写进头的 `(c, delta)` 生成。
+///
+/// LT-59（2026-11-29 审计）：`pack_container` 的签名允许「符号来自一套参数、
+/// 头部写另一套」，而解码端只能按头部参数重建子集 —— 症状是打包成功、读头
+/// 成功、解码报 `payload checksum mismatch`（实测：
+/// `got 0xe90db070cba232b2, expected 0x8cce6bbd436d68df`）。
+///
+/// ## 为什么 `pack_container` 不自动调它
+///
+/// `pack_container` 的角色是**序列化器**：给它任意符号字节，它按格式写出来，
+/// 头部逐字节布局那批用例（`src/container_test.mbt`）靠的正是「喂人造符号体
+/// 也能写出可预期的字节」。把一致性校验塞进去，等于把序列化器改成一 consistency
+/// checker，那批布局锁就再也造不出想要的字节。所以校验留成**显式入口**：
+///
+/// ```moonbit nocheck
+/// verify_symbols_match_params(block, seed, c, delta, symbols)  // 不一致就 raise
+/// let bytes = pack_container(block, seed, payload, c, delta, symbols)
+/// ```
+///
+/// 想从根上没有这个状态，用 `pack_container_streaming(enc, ...)` —— 那里的
+/// 参数直接取自 `Encoder`，调用方没有位置可以传错。
+///
+/// ## 为什么是**全量**核对，不是抽查第一个符号
+///
+/// 先量了「只比 `symbols[0]`」会不会漏（`seed ∈ [0, 255]`，统计两套参数下
+/// index 0 的符号体逐字节相同的次数 —— 相同就是漏检）：
+///
+/// ```text
+///   K=4    (0.1,0.5) vs (2.0,0.5)     相同  78/256   → 漏检 30%
+///   K=4    (0.1,0.5) vs (0.11,0.5)    相同 256/256   → 漏检 100%
+///   K=4    (0.1,0.5) vs (0.1,0.51)    相同 256/256   → 漏检 100%
+///   K=100  (0.1,0.5) vs (2.0,0.5)     相同  16/256   → 漏检  6%
+///   K=100  (0.1,0.5) vs (0.11,0.5)    相同 204/256   → 漏检 80%
+///   K=100  (0.1,0.5) vs (0.1,0.51)    相同 250/256   → 漏检 98%
+/// ```
+///
+/// 抽查在**最该抓住**的方向上最弱（参数只差一格时 K=4 是 100% 漏检），
+/// 那是「看起来在守、其实没守」，比不查更坏：它会给调用方一个假保证。
+///
+/// ## 代价
+///
+/// 一次额外的符号体重算：`count × 平均度数 × symbol_len` 的 XOR，外加一次
+/// `robust_soliton_checked` 的 O(K) CDF 构建。对 CLI 那条路径（`count ≤ 4096`
+/// 才走 `pack_container`）这一遍与它本来就要做的完整解码验算同量级。
+///
+/// ## 语义：一致性，不是可解性
+///
+/// 每个符号体都等于按同一对参数重算的样子 ⇒ 解码端会算出同一批子集。
+/// 它不保证「解得开」（那是 `count` 与度数分布的事，`INCOMPLETE` 照旧可能）。
+pub fn verify_symbols_match_params(
+  block : SourceBlock,
+  seed : UInt64,
+  c : Double,
+  delta : Double,
+  symbols : Array[Symbol],
+) -> Unit raise LtError {
+  if symbols.length() == 0 {
+    return
+  }
+  let image = pack_param_image(c, delta)
+  // 用**头部将要写的量化值**重建编码器：与解码端从文件里读到的参数逐位相同。
+  let enc = match
+    Encoder::new(
+      block,
+      seed,
+      dequantize_param(image.c_q),
+      dequantize_param(image.delta_q),
+    ) {
+    Ok(e) => e
+    Err(e) => raise e
+  }
+  for s in symbols {
+    let expected = enc.symbol(s.index)
+    if expected.data.length() != s.data.length() {
+      raise LtError::SymbolLengthMismatch(
+        expected.data.length(),
+        s.data.length(),
+      )
+    }
+    if expected.data != s.data {
+      raise LtError::SymbolsDoNotMatchParams(s.index)
+    }
+  }
+}
+
+///|
 /// 序列化一个编码文件。
 ///
 /// 前置校验被拆成三段共享函数（`pack_check_block` / `pack_check_payload` /
 /// `pack_param_image`），**顺序与原实现逐条一致**（源块 → 载荷 → 符号体
-/// 长度 → 参数 → 预算）：多错并存时先报哪个由顺序决定，既有用例按同一顺序
-/// 断言。拆分是 LT-53 为让流式入口拿到同一份校验而做的代码搬移，行为不变
-/// —— `pack_*_test.mbt` 全绿是这段搬移的判据。
+/// 长度 → 参数 → 预算 → 参数与符号的一致性）：多错并存时先报哪个由顺序
+/// 决定，既有用例按同一顺序断言。拆分是 LT-53 为让流式入口拿到同一份校验
+/// 而做的代码搬移，行为不变 —— `pack_*_test.mbt` 全绿是这段搬移的判据。
+///
+/// **参数与符号必须同源（LT-59，2026-11-29 审计）**：本函数的签名允许
+/// 「`symbols` 是用别的 `(c, delta)` 生成的」，而头写的是这一对 —— 解码端
+/// 只能按头部参数重建子集，于是产出一个自己读不回的文件（实测症状：
+/// `payload checksum mismatch`）。本函数**不做**自动校验，因为它的角色是
+/// 序列化器（头部逐字节布局那批用例要喂人造符号体）；想提前发现，
+/// 显式调 `verify_symbols_match_params`。
+///
+/// 想从根上没有这个状态，用 `pack_container_streaming(enc, ...)` —— 那里的
+/// 参数直接取自 `Encoder`，调用方**没有**位置可以传错。
 pub fn pack_container(
   block : SourceBlock,
   seed : UInt64,
@@ -545,14 +641,33 @@ pub fn pack_container(
 /// ## 等价判据（可自动验证）
 ///
 /// ```text
-/// pack_container_streaming(enc, payload, c, d, first, count)
-///   == pack_container(enc.block, enc.seed, payload, c, d, enc.symbols(first, count))
+/// pack_container_streaming(enc, payload, first, count)
+///   == pack_container(enc.block, enc.seed, payload, ec, ed, enc.symbols(first, count))
+///     其中 (ec, ed) = (dequantize_param(enc.c_q), dequantize_param(enc.delta_q))
 /// ```
 ///
-/// `seed` 与源块取自 `Encoder` 本身，因此不存在「容器头写了一个 seed、
-/// 符号却按另一个 seed 抽的子集」这种自相矛盾的输入 —— 那正是
-/// `pack_container` 的签名允许、而这里不允许的形状。网格化判据见
-/// `src/pack_streaming_test.mbt`（`K × count × symbol_len` 三轴）。
+/// 网格化判据见 `src/pack_streaming_test.mbt`（`K × count × symbol_len` 三轴）。
+///
+/// ## 参数只有一个来源（LT-59，2026-11-29 审计）
+///
+/// 本函数**不接受** `c` / `delta`：头部那两个字节直接取自 `Encoder` 建分布时
+/// 实际采用的量化值（`enc.c_q` / `enc.delta_q`）。于是
+///
+/// - 「容器头写的参数」与「符号实际按什么参数抽的子集」是**同一个值**，
+///   「传错参数」这个状态在类型上不存在；
+/// - 与 `seed` / `block` 同源，四个头字段（K、seed、c、delta）里没有一个
+///   是调用方可以与之矛盾的。
+///
+/// 修复前签名里有 `c, delta` 两个位置参数，而 `Encoder` 当时不记得自己用了
+/// 什么参数 —— 于是「`c=0.1` 建器、`c=2.0` 打包」可以编译、可以打包成功、
+/// 可以读头成功，直到 `decode` 报
+/// `payload checksum mismatch: got 0xe90db070cba232b2, expected 0x8cce6bbd436d68df`
+/// （实测）。同一段文档当时还断言「不存在自相矛盾的输入」—— 对 seed 成立，
+/// 对 `c`/`delta` 不成立，是最坏的那种形态：坑被声明为不存在。
+///
+/// 存的是**量化值**而不是原始入参，理由与 LT5 同源：解码端从文件里拿到的
+/// 只能是 `dequantize_param(头字节)`，编码端若用原始值建分布，非网格参数
+/// （`c=0.014`）两端算出的子集不同（实测 300 个符号里 46 个方程失效）。
 ///
 /// 符号序号轴：`first_index` 必须是 `0 ..= Int32 上限` 内的**非负**值，
 /// 且 `first_index + count - 1` 不得越过 `MAX_ARRAY_LENGTH` —— 容器头里
@@ -561,15 +676,16 @@ pub fn pack_container(
 pub fn pack_container_streaming(
   enc : Encoder,
   payload : Bytes,
-  c : Double,
-  delta : Double,
   first_index : Int32,
   count : Int32,
 ) -> Bytes raise LtError {
   let block = enc.block
   pack_check_block(block)
   pack_check_payload(block, payload)
-  let image = pack_param_image(c, delta)
+  // 参数闸门不在这里：`Encoder` 只能由 `new` / `try_new` 造出来，那两个入口
+  // 已经过同一份 `quantized_pair*`，存下来的 `c_q`/`delta_q` 必然落在
+  // `[1,255]`/`[1,100]`（`unpack_container` 的域）。这里只做一次搬运。
+  let image : PackParamImage = { c_q: enc.c_q, delta_q: enc.delta_q, }
   // 与 array 路径同一个体积闸门，且**在分配之前**：拒绝的价值是一次都不分配。
   check_container_budget(count.to_int64(), block.symbol_len.to_int64())
   let last_index = first_index.to_int64() + count.to_int64() - 1L

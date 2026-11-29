@@ -97,7 +97,7 @@ test "LT-53: streaming 与 array 逐字节等价（K × count × symbol_len 网�
             _ => abort("array pack raised (len=\{len}, K=\{k}, count=\{count})")
           }
           let streamed = @src.pack_container_streaming(
-            enc, payload, 0.1, 0.5, first, count,
+            enc, payload, first, count,
           ) catch {
             _ =>
               abort(
@@ -126,7 +126,7 @@ test "LT-53: streaming 产出的容器能被自己的解码器读回（端到端
   // 能解」—— 两条一起才排除「两条路径一起错成同一份坏容器」。
   let payload = stream_probe_payload(257)
   let (_, enc) = stream_probe_encoder(payload, 16, 99UL)
-  let packed = @src.pack_container_streaming(enc, payload, 0.1, 0.5, 0, 80) catch {
+  let packed = @src.pack_container_streaming(enc, payload, 0, 80) catch {
     _ => abort("streaming pack raised")
   }
   let container = @src.unpack_container(packed) catch {
@@ -144,17 +144,17 @@ test "LT-53: streaming 产出的容器能被自己的解码器读回（端到端
 }
 
 ///|
-test "LT-53: streaming 与 array 在越界输入上报同一个错误" {
+test "LT-53/LT-59: streaming 与 array 在越界输入上报同一个错误" {
   let payload = stream_probe_payload(40)
   let (block, enc) = stream_probe_encoder(payload, 4, 7UL)
-  // 同一批坏输入分别喂给两条路径，错误必须逐条相同（`@src.LtError` 有 `Eq`）。
-  // 空载荷、参数越界（c 太小 / delta 太大 / 非有限）走的是**共享**前置校验，
-  // 这一条就是在锁「共享」本身：谁把某段校验只留在旧路径里，这里立刻红。
+  // 空载荷走的是**共享**前置校验（`pack_check_payload`），这一条就是在锁
+  // 「共享」本身：谁把某段校验只留在旧路径里，这里立刻红。
+  //
+  // 参数越界（`c=0.004` 等）不在这张表里了 —— LT-59 之后流式入口**没有**
+  // `c`/`delta` 两个参数可传，那类输入在 `Encoder::new` 就被拦掉（见下面
+  // 的 `LT-59` 两条用例）。表里留空载荷是对「共享校验」这条契约的正面判据。
   let cases : Array[(Bytes, Double, Double)] = [
     (Bytes::make(0, b'\x00'), 0.1, 0.5),
-    (payload, 0.004, 0.5),
-    (payload, 0.1, 1.01),
-    (payload, 0.1, 0.0),
   ]
   for (bad, c, delta) in cases {
     let arrayed = try {
@@ -164,7 +164,7 @@ test "LT-53: streaming 与 array 在越界输入上报同一个错误" {
       e => Some(e)
     }
     let streamed = try {
-      let _ = @src.pack_container_streaming(enc, bad, c, delta, 0, 2)
+      let _ = @src.pack_container_streaming(enc, bad, 0, 2)
       None
     } catch {
       e => Some(e)
@@ -182,7 +182,7 @@ test "LT-53: streaming 与 array 在越界输入上报同一个错误" {
     e => Some(e)
   }
   let streamed_long = try {
-    let _ = @src.pack_container_streaming(enc, long, 0.1, 0.5, 0, 2)
+    let _ = @src.pack_container_streaming(enc, long, 0, 2)
     None
   } catch {
     e => Some(e)
@@ -208,7 +208,7 @@ test "LT-53: streaming 与 array 在越界输入上报同一个错误" {
     e => Some(e)
   }
   let streamed_neg = try {
-    let _ = @src.pack_container_streaming(enc, payload, 0.1, 0.5, 0, -1)
+    let _ = @src.pack_container_streaming(enc, payload, 0, -1)
     None
   } catch {
     e => Some(e)
@@ -231,7 +231,7 @@ test "LT-53: 序号轴越界的容器不许写得出来" {
   // 负起点：写进去会被解码端读成 4294967295，重建出一个不存在的子集
   // （`subset_for` 对任何非负 UInt64 都能算，所以它不会报错，只会解错）。
   let neg = try {
-    let _ = @src.pack_container_streaming(enc, payload, 0.1, 0.5, -1, 1)
+    let _ = @src.pack_container_streaming(enc, payload, -1, 1)
     None
   } catch {
     e => Some(e)
@@ -244,9 +244,7 @@ test "LT-53: 序号轴越界的容器不许写得出来" {
   }
   // 末序号越过 Int32 上限：同样的域，报的是末序号而不是起点。
   let tail = try {
-    let _ = @src.pack_container_streaming(
-      enc, payload, 0.1, 0.5, 2_147_483_646, 4,
-    )
+    let _ = @src.pack_container_streaming(enc, payload, 2_147_483_646, 4)
     None
   } catch {
     e => Some(e)
@@ -262,9 +260,7 @@ test "LT-53: 序号轴越界的容器不许写得出来" {
   }
   // 边界内（末序号正好等于上限）必须放行 —— 拒绝域是闭区间。
   let ok = try {
-    let _ = @src.pack_container_streaming(
-      enc, payload, 0.1, 0.5, 2_147_483_647, 1,
-    )
+    let _ = @src.pack_container_streaming(enc, payload, 2_147_483_647, 1)
     None
   } catch {
     e => Some(e)

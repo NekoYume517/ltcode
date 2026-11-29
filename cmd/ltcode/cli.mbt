@@ -1027,14 +1027,8 @@ fn cmd_encode(args : Args) -> Unit {
       }
     }
   } else {
-    @lib.pack_container_streaming(
-      enc,
-      data,
-      @lib.default_c(),
-      @lib.default_delta(),
-      0,
-      count,
-    ) catch {
+    // LT-59：参数不再传 —— 头部两个字节直接取编码器建分布时用的量化值。
+    @lib.pack_container_streaming(enc, data, 0, count) catch {
       e => {
         arg_error("cannot pack container: \{@lib.error_text(e)}")
         exit_bad_input()

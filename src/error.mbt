@@ -85,6 +85,19 @@ pub(all) suberror LtError {
   ParamOutOfImage(String, Double, Double, Double)
   /// 资源需求在分配或 I/O 前超过显式上限（资源名, 需求, 上限）。
   ResourceLimitExceeded(String, Int64, Int64)
+  /// 符号体与容器头**将要写的** `(c, delta)` 不一致（第几个符号）。
+  ///
+  /// LT-59（2026-11-29 审计）：`pack_container` 的签名允许「符号来自一套参数、
+  /// 头部写另一套」，而解码端只能按头部参数重建子集 —— 于是打包成功、读头
+  /// 成功、`decode` 报
+  /// `payload checksum mismatch: got 0xe90db070cba232b2, expected 0x8cce6bbd436d68df`。
+  /// 这是「写得出、读不回」家族的第九只，与 LT20/LT23/LT24/LT25 同族：
+  /// 入口能构造出自己解码器必然拒绝的文件。
+  ///
+  /// 与 `CorruptionDetected` 的区别是**方向**：那个说「收到的符号坏了」，
+  /// 这个说「符号是好的，但和头里的参数不是一对」。前者发生在解码端、
+  /// 无药可救；后者发生在写盘之前、改一个参数就好。
+  SymbolsDoNotMatchParams(Int32)
 }
 
 ///|
@@ -97,7 +110,7 @@ pub(all) suberror LtError {
 /// 为什么是常量而不是从 AST 反射：本包是库包，不能读自己的源码。所以两边
 /// （这里与测试里的清单）互为对账 —— 改一边忘了另一边，测试当场报差异。
 pub fn lt_error_variant_count() -> Int32 {
-  15
+  16
 }
 
 ///|
@@ -154,6 +167,8 @@ pub fn error_text(e : LtError) -> String {
       "payload checksum mismatch: got 0x\{actual.to_string(radix=16)}, expected 0x\{expected.to_string(radix=16)}; the received symbols are corrupted or mixed from another encoding"
     ParamOutOfImage(name, value, low, high) =>
       "parameter \{name}=\{value} is outside the container's quantized grid [\{low}, \{high}): the header stores round(\{name}*100) in a single byte, so \{name} must round to an integer in that range"
+    SymbolsDoNotMatchParams(index) =>
+      "symbol \{index} was not produced with the (c, delta) written in the header: recomputing it from the header parameters gives different bytes, and decode would report a payload checksum mismatch (the symbols are not corrupted; the parameters are not the pair that generated them)"
     ResourceLimitExceeded(name, actual, limit) =>
       // LT43（2026-11-29 审计）：`\{name}` 已经带主语（`container_bytes` 这类），
       // 但 `maximum \{limit}` 里 limit 裸放 —— 读者要回头看 name 才知道单位。

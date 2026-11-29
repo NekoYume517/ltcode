@@ -21,14 +21,26 @@
 /// 这一点由 `encoder_test.mbt` 的枚举验证锁定，而不是口头声明。
 
 ///|
-/// 一次编码会话：绑定源块、种子与度数分布。
+/// 一次编码会话：绑定源块、种子、度数分布，以及**建这个分布时实际采用的
+/// 两个量化参数**。
 ///
 /// 持有 `Distribution` 是为了复用它的 CDF 表 —— `sample_degree` 每次调用
 /// 都会重建 O(K) 的表，循环里用它会退化成 O(count·K)。
+///
+/// `c_q` / `delta_q` 存的是**量化后的整数**（也就是容器头要写的那两个字节），
+/// 不是原始入参（LT-59，2026-11-29 审计）。存原始值的下场有现成的前车之鉴：
+/// LT5 里编码端用原始值、解码端用 `dequantize_param` 的像，`c=0.014` 时 300
+/// 个符号里 46 个方程在解码端失效。两个字段存在的理由是**参数只有一个来源**：
+/// `pack_container_streaming` 的头直接从这里取，不再让调用方传第二份
+/// `(c, delta)` —— 「容器头写的参数和符号实际用的参数不一致」这个状态在
+/// 类型上就不存在。修复前它可以存在，症状是打包成功、读头成功、解码报
+/// `payload checksum mismatch`。
 pub(all) struct Encoder {
   seed : UInt64
   block : SourceBlock
   dist : Distribution
+  c_q : Int32
+  delta_q : Int32
 }
 
 ///|
@@ -65,7 +77,14 @@ pub fn Encoder::new(
     Ok(pair) => pair
   }
   match robust_soliton_checked(block.k, qc.0, qc.1) {
-    Ok(dist) => Ok({ seed, block, dist, })
+    Ok(dist) =>
+      Ok({
+        seed,
+        block,
+        dist,
+        c_q: quantize_param(qc.0),
+        delta_q: quantize_param(qc.1),
+      })
     Err(e) => Err(e)
   }
 }
@@ -96,7 +115,14 @@ pub fn Encoder::try_new(
     Ok(pair) => pair
   }
   match robust_soliton_checked(block.k, qc.0, qc.1) {
-    Ok(dist) => Ok({ seed, block, dist, })
+    Ok(dist) =>
+      Ok({
+        seed,
+        block,
+        dist,
+        c_q: quantize_param(qc.0),
+        delta_q: quantize_param(qc.1),
+      })
     Err(e) => Err(e)
   }
 }

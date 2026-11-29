@@ -220,7 +220,7 @@ fn lt43_bare_numbers(text : String) -> Array[String] {
 }
 
 ///|
-/// 全部 15 个错误变体的**渲染样本**（每个变体至少一条）。
+/// 全部 16 个错误变体的**渲染样本**（每个变体至少一条）。
 ///
 /// 新增变体时在这里补一条 —— 忘了补，`LT43-a` 的计数断言会红。
 fn lt43_all_variants() -> Array[@lib.LtError] {
@@ -240,6 +240,7 @@ fn lt43_all_variants() -> Array[@lib.LtError] {
     @lib.CorruptionDetected(0x1234567890UL, 0x408f149e6f4ea445UL),
     @lib.ParamOutOfImage("c", 0.004, 0.005, 2.555),
     @lib.ResourceLimitExceeded("container_bytes", 2000000000L, 1073741824L),
+    @lib.SymbolsDoNotMatchParams(7),
   ]
 }
 
