@@ -81,3 +81,14 @@ jobs:
 
       - name: Build js
         run: moon build --target js
+
+      # The wasm-gc backend is a third layout: it has a GC and no linear memory,
+      # so a bug can be visible there and nowhere else (the 2026-11-30 round-36
+      # audit found that wasm-gc merges eprintln into stdout, which wasm and js
+      # do not). The local four-gate matrix runs all three backends; CI must too,
+      # or a wasm-gc-only regression reaches main unnoticed.
+      - name: Run tests (wasm-gc backend)
+        run: moon test --release --target wasm-gc
+
+      - name: Build wasm-gc
+        run: moon build --target wasm-gc
