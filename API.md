@@ -4,6 +4,79 @@
 
 模块名：`NekoYume517/ltcode`，库包：`src`，CLI 包：`cmd/ltcode`。
 
+## 0. 不兼容变更：`0.1.1` → `0.2.0`（2026-11-29 / 11-30）
+
+上面那句「不得更改签名」约束的是**同一主版本内**。`0.2.0` 动了四处公开面，
+每一处都对应一个「不改签名就修不掉」的缺陷。逐条列出，附迁移写法与判据：
+
+### 0.1 `encode_peak_bytes` / `check_encode_budget`：三参 → 四参（多一个 `k`）
+
+```diff
+- encode_peak_bytes(payload_len, count, symbol_len) -> Int64 raise LtError
++ encode_peak_bytes(payload_len, count, symbol_len, k) -> Int64 raise LtError
+- check_encode_budget(payload_len, count, symbol_len) -> Unit raise LtError
++ check_encode_budget(payload_len, count, symbol_len, k) -> Unit raise LtError
+```
+
+**为什么**：旧公式只数了**一份** payload，而 `SourceBlock::from_bytes` 还会
+拷出源符号区（`K × symbol_len` ≈ payload）与切块工作区。实测
+`--symbols 1000000 --count 1` 加 700 MiB 输入：旧判据声明 667.6 MiB 并**放行**，
+真实峰值 1459.6 MiB —— 越过它自己的 1 GiB 预算 43%（2.19 倍）。
+`k` 是 `SourceBlock.k`（CLI 的 `--symbols`）。
+
+**迁移**：把 `k` 传进去即可。新增的 `source_block_bytes(k, symbol_len)` 是那
+一项的独立算法。
+
+### 0.2 `pack_container_streaming`：去掉 `c` / `delta` 两个实参
+
+```diff
+- pack_container_streaming(enc, payload, c, delta, first_index, count)
++ pack_container_streaming(enc, payload, first_index, count)
+```
+
+**为什么**：`Encoder` 当时不记得自己用哪对参数建的分布，于是调用方可以传第二
+份 `(c, delta)` 写进头 —— 打包成功、读头成功、`decode` 报
+`payload checksum mismatch`（实测）。现在头的两个字节直接取自
+`enc.c_q` / `enc.delta_q`，**这个状态在类型上不存在**。
+
+**迁移**：删掉那两个实参。若原来传的就不是建 `Encoder` 用的那对参数，
+行为会**变化**（以前写出一份读不回的文件，现在头里是编码器实际用的值）。
+
+### 0.3 `Encoder` 多了两个公开字段：`c_q` / `delta_q`
+
+```diff
+ pub(all) struct Encoder {
+   seed : UInt64
+   block : SourceBlock
+   dist : Distribution
++  c_q : Int32      // 建 dist 时实际采用的 c 的量化值（容器头那个字节）
++  delta_q : Int32  // 同上，delta
+ }
+```
+
+**为什么**：0.2 的「参数单一来源」。存的是**量化值**而不是原始入参 —— 解码端
+只能从文件里拿到 `dequantize_param(头字节)`，编码端若用原始值建分布，
+非网格参数（`c=0.014`）两端算出的子集不同（LT5 实测 300 个符号里 46 个方程失效）。
+
+**迁移**：正常路径用 `Encoder::new` / `try_new`，无需改动；逐字段构造
+`Encoder::{...}` 的代码要补这两个字段。
+
+### 0.4 `LtError` 多了变体 `SymbolsDoNotMatchParams(Int32)`
+
+**为什么**：`pack_container` 的显式校验 `verify_symbols_match_params` 需要一个
+「符号与头部参数不是一对」的错误，它与 `CorruptionDetected`（收到的符号坏了）
+方向相反：这个发生在写盘之前、改一个参数就好。
+
+**迁移**：穷举 `match` 的调用方补一支；`lt_error_variant_count()` 由 `15` 变
+`16`（`cmd/ltcode/error_dimension_audit_test.mbt` 的变体清单同步）。
+
+### 0.5 新增（不破坏既有调用）
+
+`source_block_bytes`、`encode_peak_bytes_streaming`、
+`check_encode_budget_streaming`、`verify_symbols_match_params`、
+`lt_error_variant_count` 的返回值变化见 0.4。
+
+
 ## 1. GF(256) `src/gf256.mbt`
 
 ```moonbit
