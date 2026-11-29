@@ -224,8 +224,8 @@ $ echo $?
 ### 小 `K` 时默认 `--count` 也可能解不出来（实测数据，2026-11-17 复测）
 
 默认值是 `ceil(1.5K)+1`（`default_count`）。这个倍数对大 `K` 够用（overhead 1.5
-在 `K=1000` 下成功率接近 1.0，见上面的曲线），但**小 `K` 例外**：剥皮需要的度 1
-符号数量由 `ln(K/δ)·√K` 决定，与 `K` 不成正比，1.5 倍往往凑不够。
+在 `K=1000` 下成功率接近 1.0，见上面的曲线），但中等偏小的 `K` 不行：剥皮需要
+的度 1 符号数量由 `ln(K/δ)·√K` 决定，与 `K` 不成正比，1.5 倍往往凑不够。
 
 实测（`encode` 不给 `--count`，再直接 `decode`；输入 `examples/payload.bin`，
 `--seed` 一律取默认值 `0x4C54434F4445`，没有别的参数）：
@@ -240,10 +240,43 @@ $ echo $?
 > 这张表在 2026-11-12 首次记录时把 K=2 / K=4 两行写成了「OK」。2026-11-17
 > 逐行重跑发现那两行**不可复现**：默认种子下 4 个符号对 K=2 一个度 1 符号都
 > 没有（`encode` 自己也会打印 `note: these 4 symbols cannot recover all 2
-> source symbols`），K=4 同理。**结论方向不变但比原表更糟**：小 K 的默认
-> `--count` 不是「偶尔解不开」，而是 K≤4 时必然解不开。数字以本轮实测为准。
+> source symbols`），K=4 同理。
 
-所以小 `K` 请显式给 `--count`（例如 `K=10` 用 40 以上，`K≤4` 用 `4K` 以上）。
+**这张表不等于「小 K 必然解不开」（LT-58 更正）。** 2026-11-17 那轮由这两行
+外推出「K≤4 时必然解不开」，本轮的穷举证明那句话是假的 —— 而且它的反例只需
+换一个种子就能跑出来：
+
+```bash
+moon run cmd/ltcode -- encode --input examples/payload.bin --symbols 2 --seed 1 --out k2.ltc
+moon run cmd/ltcode -- decode --input k2.ltc --out k2.out     # decoded OK（逐字节还原）
+moon run cmd/ltcode -- encode --input examples/payload.bin --symbols 1 --out k1.ltc
+moon run cmd/ltcode -- decode --input k1.ltc --out k1.out     # decoded OK，且与种子无关
+```
+
+固定 `(c, δ) = (0.1, 0.5)`、`count = default_count(K)`，对 **`seed ∈ [0, 255]`
+穷举**（载荷长度只影响每个符号的字节数，不影响剥皮结构，所以这组数与 payload
+内容/长度无关）：
+
+| K | 默认 count | 解得开 | 失败率 |
+|---|---|---|---|
+| 1 | 3 | **256/256** | 0% |
+| 2 | 4 | 233/256 | 9.0% |
+| 3 | 6 | 227/256 | 11.3% |
+| 4 | 7 | 200/256 | 21.9% |
+
+- **K=1 的 0% 是结构性的**：`floyd_subset` 把度数钳到 `min(d, K)`，所以 K=1
+  时每个符号的子集恒为 `{0}`、度恒为 1 —— 任取一个符号就剥完了，与种子无关。
+- **K≥2 的成败是种子的函数**：默认种子恰好落在 K=2/3/4 的失败集合里（这就是
+  上表的来源），而 `--seed 1` 落在成功集合里。这两组都是**确定值**，由
+  `cmd/ltcode/small_k_solvability_test.mbt` 逐档锁住。
+- 1.5 倍在更大的 K 上也不是「接近 0」：同一方法测到 K=10 是 170/256
+  （失败率 34%），K=16 是 178/256（30%），到 K=100 才 OK。所以别把它当成
+  「小 K 专属」的问题，代价随 K 上升而下降得比直觉慢。
+
+所以小 `K` 请显式给 `--count`：**`K ≤ 4` 用 `8K`**（`seed ∈ [0, 255]` 上四档
+都是 256/256），`K=10` 用 40 以上。注意「4K 以上」这条旧建议**不够**——
+实测 `4K` 在 K=2 上是 254/256、K=3 / K=4 是 255/256，`6K` 在 K=4 上仍是
+255/256。
 这不是编码器缺陷：`encode` 只负责写出合法容器，符号够不够是调用方的选择；
 如实报告在 `decode`（exit 1 + 缺失下标）。
 
@@ -504,7 +537,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 335 tests, all pass
+moon test             # 339 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -517,7 +550,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 335 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 339 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -527,7 +560,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（335 条，按 `^test "` 计数）：
+测试分布（339 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -582,6 +615,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `missing_preview_wbtest.mbt` | 4 | `decode` 的缺失下标诊断行有界：在 64 项处截断并如实计数、总长不随 K 增长（LT35，2026-11-26 审计） |
 | `out_path_empty_test.mbt` | 4 | `--out ""` 报用法错误、不静默回退默认名、不覆盖哨兵文件（LT38，2026-11-26 审计） |
 | `duplicate_arg_test.mbt` | 5 | 重复 `--key` 报用法错误并点名键与出现次数；值相同也算重复；`=` 形式与分离形式混用同样算；不重复时放行（LT46，2026-11-27 审计） |
+| `small_k_solvability_test.mbt` | 4 | 小 K 的默认可解性是**种子的函数**：seed ∈ [0,255] 穷举下 K=1/2/3/4 分别 256/233/227/200 解得开（K=1 是结构性必然，见 loyd_subset 的度数钳位）；默认种子在 K=2/3/4 上解不开、--seed 1 解得开两组都钉住；--count 8K 四档 256/256（LT-58，2026-11-29 审计，更正 README 的「K≤4 必然解不开」） |
 | `doc_count_lock_test.mbt` | 6 | 本文档自身：声称的测试总数 == 源码树真实条数、表格各行之和 == 总数、每个测试文件都有一行、DEMO §3 转录与真实输出一致、§1 与 README 计数一致、**逐行数字 == 该文件真实条数**（最后一条是 LT-57 补的：前几条只锁总和，把数字在行间挪一下谁都看不见）（LT39，2026-11-27 审计；LT-57 补一行） |
 | `doc_warning_lock_test.mbt` | 3 | 本文档自身：README / DEMO §1 / DEMO 正文都不得再把**精确警告数**写成事实；年表的历史实测值豁免（LT40，2026-11-28 审计） |
 | `malformed_header_test.mbt` | 7 | 恶意声明头**主动构造**矩阵：字段互相矛盾、`count_max` 整除边界、符号体短一字节、尾部多一字节、体积超限在分配前拒、K=max 单符号（LT41，2026-11-28 审计） |
