@@ -100,6 +100,8 @@ pub fn overhead_ratio(Int32, Int32) -> Double
 
 pub fn pack_container(SourceBlock, UInt64, Bytes, Double, Double, Array[Symbol]) -> Bytes raise LtError
 
+pub fn pack_container_streaming(Encoder, Bytes, Double, Double, Int32, Int32) -> Bytes raise LtError
+
 pub fn payload_hash(Bytes) -> UInt64
 
 pub fn quantize_param(Double) -> Int32
