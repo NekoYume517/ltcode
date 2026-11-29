@@ -234,10 +234,24 @@ fn peel(
   }
   // 解出的源符号（None = 还没解出）
   let resolved : Array[Bytes?] = Array::make(k, None)
+  // 每个收到符号**还活着**的未知源个数（LT-62）
+  //
+  // 旧实现用「把 s 从 rem[r2] 里删掉」表示消去，那是 `for t in rem[r2] { if
+  // t != s }` —— 每一条「已解源 × 含它的符号」关联都要付 d(r2) 步、还要新
+  // 分配一条数组。总步数是 **Σd²**，而鲁棒孤波的 1/(d(d-1)) 尾巴让
+  // `E[d²] ≈ K`，于是解码是 Θ(n·K)：实测 K=150 000 / n=225 000 的 1.35 MB
+  // 容器要 21.81 s（`耗时/Σd²` 稳定在 1.4–1.6 ns，见 docs/implementation.md §21）。
+  //
+  // 现在 rem 建好之后**不再修改**：消去只是 `alive[r2] -= 1`，出队时扫一遍
+  // `rem[r]` 找那个还活着的源（每符号最多一次，O(d)）。总步数降到 Σd。
+  let alive : FixedArray[Int32] = FixedArray::make(n, 0)
+  for r = 0; r < n; r = r + 1 {
+    alive[r] = rem[r].length()
+  }
   // 度 1 队列
   let queue : Array[Int32] = []
   for r = 0; r < n; r = r + 1 {
-    if rem[r].length() == 1 {
+    if alive[r] == 1 {
       queue.push(r)
     }
   }
@@ -248,67 +262,37 @@ fn peel(
   while qhead < queue.length() {
     let r = queue[qhead]
     qhead = qhead + 1
-    // 出队后状态可能已变（这一条已被别的符号处理过）
-    if rem[r].length() != 1 {
+    // 出队后状态可能已变（这个符号已被别的消去处理过）
+    if alive[r] != 1 {
       continue
     }
-    let s = rem[r][0]
-    match resolved[s] {
-      Some(_) => {
-        // ─── 结构性不可达（LT-I，2026-11-10 对抗审计）───────────────────
-        //
-        // 这个分支在当前实现对**任何**输入都不会进入。证明要点：
-        //
-        // 1. `rem[r].length() == 1` 且 `rem[r][0] == s` 意味着 s 是 r 唯一
-        //    剩下的未知源下标。
-        // 2. 去重逻辑：`rem[r2]` 里的 s 被消去，只会发生在一个「s 刚被解出」
-        //    的时刻（本分支之上的 `resolved[s] = Some(...)`），并且那一刻
-        //    遍历了 `rev[s]` 中**全部**包含 s 的收到符号，把 s 从每个
-        //    `rem[r2]` 里删掉。因此：
-        //        s 已解出  ⟹  任何 rem[*] 里都不含 s。
-        // 3. 结合 1：若 `resolved[s] is Some`，则 s 不可能出现在任何 `rem`
-        //    里，特别是不可能 `rem[r][0] == s`。
-        // 4. 出队时的 `if rem[r].length() != 1 { continue }` 保证了进入本处
-        //    时长度仍是 1，所以不是"出队后状态变了"造成的重入。
-        //
-        // 结论：条件 `resolved[s] is Some && rem[r].length() == 1` 是矛盾式。
-        //
-        // 为什么还留着：它是 `DecodeStats.inconsistent` 唯一的自增点，而
-        // 那个字段是 pub 的（删字段属破坏性变更）。分支本身保留也无害 ——
-        // 一旦将来引入 inactivation / 高斯消元（会让"已解出"与"仍在 rem
-        // 里"同时成立），这里就是**免费的断言**。
-        //
-        // CLI 那句"非 0 时警告"因此永远不会触发。§12.4 把这件事钉死了。
-        // ─────────────────────────────────────────────────────────────
-        // 顺手做一致性核对 —— 若它和已知值不符，说明输入互相矛盾。
-        let mut differs = false
-        for j = 0; j < symbol_len; j = j + 1 {
-          let known = match resolved[s] {
-            Some(v) => v[j]
-            None => b'\x00'
-          }
-          if acc[r][j] != known {
-            differs = true
-          }
-        }
-        if differs {
-          inconsistent = inconsistent + 1
-        }
-        rem[r] = []
-        continue
+    // 找出唯一还活着的源。`alive[r] == 1` 保证能找到一个。
+    let mut target = -1
+    for t in rem[r] {
+      if resolved[t] is None {
+        target = t
+        break
       }
-      None => ()
     }
-    // 解出 s
+    if target < 0 {
+      // 结构性不可达：`alive[r] == 1` 意味着 rem[r] 里恰好有一个未解出的源
+      // （每次解出一个源都会把包含它的每个符号的 alive 减 1，且 `rev[s]`
+      // 对每条关联只登记一次）。留成断言：一旦将来引入 inactivation /
+      // 高斯消元，"alive 说还剩一个、实际全解出" 就可能真的出现。
+      inconsistent = inconsistent + 1
+      alive[r] = 0
+      continue
+    }
+    let s = target
     resolved[s] = Some(Bytes::from_array(acc[r]))
-    rem[r] = []
+    alive[r] = 0
     resolved_count = resolved_count + 1
-    // 从所有包含 s 的符号里消去
+    // 从所有包含 s 的符号里消去：只做 XOR 与计数，不碰 rem
     let from = offsets[s].to_int()
     let to = (offsets[s] + counts[s].to_int64()).to_int()
     for idx = from; idx < to; idx = idx + 1 {
       let r2 = rev[idx]
-      if rem[r2].length() == 0 {
+      if alive[r2] == 0 {
         continue
       }
       // acc[r2] ^= acc[r]（此刻 acc[r] 就是源 s 的值）
@@ -316,14 +300,8 @@ fn peel(
         acc[r2][j] = acc[r2][j] ^ acc[r][j]
       }
       xor_bytes = xor_bytes + symbol_len
-      let next : Array[Int32] = []
-      for t in rem[r2] {
-        if t != s {
-          next.push(t)
-        }
-      }
-      rem[r2] = next
-      if next.length() == 1 {
+      alive[r2] = alive[r2] - 1
+      if alive[r2] == 1 {
         queue.push(r2)
       }
     }
