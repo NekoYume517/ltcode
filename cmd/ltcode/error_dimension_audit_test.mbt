@@ -272,7 +272,7 @@ test "LT43: no error rendering leaves a bare number without unit or subject" {
     }
   }
   if !offenders.is_empty() {
-    let sb = StringBuilder::new()
+    let sb = StringBuilder()
     for o in offenders {
       sb.write_string("\n  ")
       sb.write_string(o)

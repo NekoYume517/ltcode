@@ -113,7 +113,7 @@ test "LT40: README no longer asserts an exact moon check warning count" {
     }
   }
   if !offenders.is_empty() {
-    let sb = StringBuilder::new()
+    let sb = StringBuilder()
     for o in offenders {
       sb.write_string("\n  ")
       sb.write_string(o)
@@ -152,7 +152,7 @@ test "LT40: DEMO section 1 no longer asserts an exact warning count" {
     }
   }
   if !offenders.is_empty() {
-    let sb = StringBuilder::new()
+    let sb = StringBuilder()
     for o in offenders {
       sb.write_string("\n  ")
       sb.write_string(o)
@@ -180,7 +180,7 @@ test "LT40: DEMO's non-history warning mentions carry no exact number" {
     }
   }
   if !offenders.is_empty() {
-    let sb = StringBuilder::new()
+    let sb = StringBuilder()
     for o in offenders {
       sb.write_string("\n  ")
       sb.write_string(o)

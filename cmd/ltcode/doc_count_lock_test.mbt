@@ -242,7 +242,7 @@ test "LT39: every test file in src/ and cmd/ltcode/ has a README table row" {
     }
   }
   if !missing.is_empty() {
-    let sb = StringBuilder::new()
+    let sb = StringBuilder()
     for i, n in missing {
       if i > 0 {
         sb.write_string(", ")
