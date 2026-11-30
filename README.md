@@ -537,7 +537,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 344 tests, all pass
+moon test             # 346 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -550,7 +550,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 344 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 346 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -560,7 +560,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（344 条，按 `^test "` 计数）：
+测试分布（346 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -627,6 +627,8 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `truncated_symbol_unit_test.mbt` | 4 | 截断错误文案的**量纲**：符号条数分支点名 `symbol(s)` 而字节分支仍说 `bytes`、两个分支文案必须不同、`got {n} of {m}` 数值锚点（LT42，2026-11-28 审计） |
 | `payload_len_zero_test.mbt` | 2 | `payload_len=0` 的伪造容器必须报错（LT21）、零符号容器与非零载荷不受影响（2026-11-17 审计） |
 | `pack_contract_test.mbt` | 3 | `pack_container` 的前置校验：超长 payload / 符号体长度不符必须报错，自洽输入不误伤（2026-11-17 审计） |
+| `encoder_external_mutability_test.mbt` | 1 | Encoder 的字段私有化：外部包不能用 `{ ..enc, c_q: 200 }` 单独改参数，只有 getter 与流式打包入口（LT-60，2026-12-01 审计） |
+| `negative_index_pack_test.mbt` | 1 | 序列化拒绝负符号下标（LT60） |
 | `pack_param_finite_test.mbt` | 3 | `pack_container` 的非有限 `c`/`delta` 闸门：四个写读参数的入口同源、`c=1000` 的钳位契约不误伤（2026-11-17-b 审计） |
 | `pack_empty_payload_test.mbt` | 2 | `pack_container` 不再写出 `payload_len=0`（LT21 的编码侧镜像）：空载荷报 `EmptySource`、1 字节载荷照旧打包读回（2026-11-17-b 审计） |
 | `pack_source_block_guard_test.mbt` | 3 | 手工 `SourceBlock` 的 K / symbol_len 域在写侧复核，oversized K 不再写出读不回的容器（LT25，2026-11-19 审计） |

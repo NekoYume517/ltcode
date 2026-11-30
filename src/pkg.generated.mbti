@@ -225,13 +225,12 @@ pub fn Distribution::pdf(Self, Int32) -> Double
 pub fn Distribution::sample(Self, Ltrng) -> Int32
 
 pub(all) struct Encoder {
-  seed : UInt64
-  block : SourceBlock
-  dist : Distribution
-  c_q : Int32
-  delta_q : Int32
+  // private fields
 }
+pub fn Encoder::distribution(Self) -> Distribution
 pub fn Encoder::new(SourceBlock, UInt64, Double, Double) -> Result[Self, LtError]
+pub fn Encoder::parameter_c(Self) -> Int32
+pub fn Encoder::parameter_delta(Self) -> Int32
 pub fn Encoder::symbol(Self, Int32) -> Symbol
 pub fn Encoder::symbols(Self, Int32, Int32) -> Array[Symbol]
 pub fn Encoder::try_new(SourceBlock, UInt64, Double, Double) -> Result[Self, LtError]

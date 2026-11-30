@@ -96,7 +96,7 @@ test "LT5: encoder builds its distribution from the quantized parameter" {
   }
   // 逐点对比 pmf（量化差 0.004 足以改变整条 CDF）
   for d = 1; d <= k; d = d + 1 {
-    let a = enc.dist.pdf(d)
+    let a = enc.distribution().pdf(d)
     let b = want.pdf(d)
     if (a - b).abs() > 0.0 {
       abort("pmf differs at d=\{d}: \{a} vs \{b}")
@@ -184,14 +184,14 @@ test "LT5: grid parameters are untouched by quantization round trip" {
     Err(e) => abort("reference: \{error_text(e)}")
   }
   for d = 1; d <= k; d = d + 1 {
-    let a = enc.dist.pdf(d)
+    let a = enc.distribution().pdf(d)
     let b = want.pdf(d)
     if a != b {
       abort("grid pmf changed at d=\{d}: \{a} vs \{b}")
     }
   }
   // 采样路径也一致：同 seed 同 index 的子集相同
-  let s1 = subset_for(99UL, 5, k, enc.dist)
+  let s1 = subset_for(99UL, 5, k, enc.distribution())
   let s2 = subset_for(99UL, 5, k, want)
   assert_eq(s1.length(), s2.length())
   for i = 0; i < s1.length(); i = i + 1 {

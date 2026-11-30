@@ -36,11 +36,11 @@
 /// 类型上就不存在。修复前它可以存在，症状是打包成功、读头成功、解码报
 /// `payload checksum mismatch`。
 pub(all) struct Encoder {
-  seed : UInt64
-  block : SourceBlock
-  dist : Distribution
-  c_q : Int32
-  delta_q : Int32
+  priv seed : UInt64
+  priv block : SourceBlock
+  priv dist : Distribution
+  priv c_q : Int32
+  priv delta_q : Int32
 }
 
 ///|
@@ -183,6 +183,33 @@ pub fn floyd_subset(rng : Ltrng, k : Int32, d : Int32) -> Array[Int32] {
   }
   out.sort()
   out
+}
+
+///|
+/// 返回编码器实际使用的 c 参数量化整数（容器头字节）。
+pub fn Encoder::parameter_c(self : Encoder) -> Int32 {
+  self.c_q
+}
+
+///|
+/// 返回编码器实际使用的 delta 参数量化整数（容器头字节）。
+pub fn Encoder::parameter_delta(self : Encoder) -> Int32 {
+  self.delta_q
+}
+
+///|
+fn Encoder::source_block(self : Encoder) -> SourceBlock {
+  self.block
+}
+
+///|
+fn Encoder::seed_value(self : Encoder) -> UInt64 {
+  self.seed
+}
+
+///|
+pub fn Encoder::distribution(self : Encoder) -> Distribution {
+  self.dist
 }
 
 ///|

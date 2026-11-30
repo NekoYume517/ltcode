@@ -49,22 +49,22 @@ test "LT-59: Encoder remembers the quantized (c, delta) it actually used" {
     Ok(e) => e
     Err(e) => abort(@src.error_text(e))
   }
-  assert_eq(grid.c_q, 10)
-  assert_eq(grid.delta_q, 50)
+  assert_eq(grid.parameter_c(), 10)
+  assert_eq(grid.parameter_delta(), 50)
   // 非网格点：记的是**量化后**的值（0.014 → 1 → 0.01），不是原始入参
   let off_grid = match @src.Encoder::new(block, 1UL, 0.014, 0.5) {
     Ok(e) => e
     Err(e) => abort(@src.error_text(e))
   }
-  assert_eq(off_grid.c_q, 1)
-  assert_eq(@src.dequantize_param(off_grid.c_q), 0.01)
+  assert_eq(off_grid.parameter_c(), 1)
+  assert_eq(@src.dequantize_param(off_grid.parameter_c()), 0.01)
   // 越像但可钳位的：c=1000 → 255（= 2.55），与 LT5/LT11 的钳位契约同源
   let clamped = match @src.Encoder::new(block, 1UL, 1000.0, 0.5) {
     Ok(e) => e
     Err(e) => abort(@src.error_text(e))
   }
-  assert_eq(clamped.c_q, 255)
-  assert_eq(@src.dequantize_param(clamped.c_q), 2.55)
+  assert_eq(clamped.parameter_c(), 255)
+  assert_eq(@src.dequantize_param(clamped.parameter_c()), 2.55)
 }
 
 ///|

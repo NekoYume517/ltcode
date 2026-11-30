@@ -597,6 +597,13 @@ pub fn pack_container(
   pack_check_block(block)
   pack_check_payload(block, payload)
   for s in symbols {
+    if s.index < 0 {
+      raise LtError::ResourceLimitExceeded(
+        "symbol_index",
+        s.index.to_int64(),
+        MAX_ARRAY_LENGTH,
+      )
+    }
     if s.data.length() != block.symbol_len {
       raise LtError::SymbolLengthMismatch(block.symbol_len, s.data.length())
     }
@@ -642,8 +649,8 @@ pub fn pack_container(
 ///
 /// ```text
 /// pack_container_streaming(enc, payload, first, count)
-///   == pack_container(enc.block, enc.seed, payload, ec, ed, enc.symbols(first, count))
-///     其中 (ec, ed) = (dequantize_param(enc.c_q), dequantize_param(enc.delta_q))
+///   == pack_container(enc.source_block(), enc.seed_value(), payload, ec, ed, enc.symbols(first, count))
+///     其中 (ec, ed) = (dequantize_param(enc.parameter_c()), dequantize_param(enc.parameter_delta()))
 /// ```
 ///
 /// 网格化判据见 `src/pack_streaming_test.mbt`（`K × count × symbol_len` 三轴）。
@@ -651,7 +658,7 @@ pub fn pack_container(
 /// ## 参数只有一个来源（LT-59，2026-11-29 审计）
 ///
 /// 本函数**不接受** `c` / `delta`：头部那两个字节直接取自 `Encoder` 建分布时
-/// 实际采用的量化值（`enc.c_q` / `enc.delta_q`）。于是
+/// 实际采用的量化值（`enc.parameter_c()` / `enc.parameter_delta()`）。于是
 ///
 /// - 「容器头写的参数」与「符号实际按什么参数抽的子集」是**同一个值**，
 ///   「传错参数」这个状态在类型上不存在；
@@ -679,13 +686,16 @@ pub fn pack_container_streaming(
   first_index : Int32,
   count : Int32,
 ) -> Bytes raise LtError {
-  let block = enc.block
+  let block = enc.source_block()
   pack_check_block(block)
   pack_check_payload(block, payload)
   // 参数闸门不在这里：`Encoder` 只能由 `new` / `try_new` 造出来，那两个入口
   // 已经过同一份 `quantized_pair*`，存下来的 `c_q`/`delta_q` 必然落在
   // `[1,255]`/`[1,100]`（`unpack_container` 的域）。这里只做一次搬运。
-  let image : PackParamImage = { c_q: enc.c_q, delta_q: enc.delta_q, }
+  let image : PackParamImage = {
+    c_q: enc.parameter_c(),
+    delta_q: enc.parameter_delta(),
+  }
   // 与 array 路径同一个体积闸门，且**在分配之前**：拒绝的价值是一次都不分配。
   check_container_budget(count.to_int64(), block.symbol_len.to_int64())
   let last_index = first_index.to_int64() + count.to_int64() - 1L
@@ -709,7 +719,7 @@ pub fn pack_container_streaming(
   // 头部走共享实现：先落进一个 43 字节的小 `Array`，再整段拷进 `out`。
   // 这点临时内存是个常数（43 字节），换来的是「头部只有一份实现」。
   let header : Array[Byte] = []
-  write_header(header, block, enc.seed, payload, image, count)
+  write_header(header, block, enc.seed_value(), payload, image, count)
   for i = 0; i < header.length(); i = i + 1 {
     out[i] = header[i]
   }

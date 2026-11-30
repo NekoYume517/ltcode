@@ -72,7 +72,7 @@ test "LT12: try_new rejects finite values outside the grid, new clamps them" {
     Ok(e) => e
     Err(e) => abort("new(c=1000) should clamp, got: \{error_text(e)}")
   }
-  inspect(clamped.dist.pdf(1) > 0.0, content="true")
+  inspect(clamped.parameter_c() == 255, content="true")
   let strict = match Encoder::try_new(block, 1UL, 1000.0, 0.5) {
     Ok(_) => "ok"
     Err(e) => error_text(e)
