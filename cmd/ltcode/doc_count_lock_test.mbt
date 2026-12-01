@@ -377,3 +377,68 @@ test "LT39: each README table row's count equals that file's real test count" {
     abort("README 测试分布表逐行不符：\{sb}")
   }
 }
+
+// ============================================================================
+// LT-65（2026-12-02 审计）：两处**测试覆盖不到**的元数据漂移
+//
+// 1. `src/ltcode.mbt` 的 `pub let version` 常量一直是 `"0.1.0"`，而包
+//    （`moon.mod` / README / API.md）已经走到 `0.2.0`。没有任何测试引用过
+//    这个常量，所以它悄悄漂了 —— 外部用 `@NekoYume517/ltcode.version` 做
+//    版本判断会拿到错误的值。
+// 2. `docs/DEMO.md` §9 还有一处**次级**计数引用「溢出均由 §1 的 344 条测试
+//    覆盖」，而 §1 与源码树当时都已是 346。上面的 LT39 锁只覆盖 README 标题、
+//    README 表格、以及 DEMO 的 `Total tests:` 行，这一处**不在锁内**，于是
+//    从 344 漂到实际值之外而无人发现 —— 正是「count-lock drift」的形态。
+// ============================================================================
+
+///|
+/// 从 `moon.mod` 取出 `version = "..."` 的版本串。
+///
+/// 与 `lt39_*` 读 README 用同一套助手（同包、同 `@fs`），这样新常量与包声明
+/// 的**两个方向**都能被抓住：改了 `moon.mod` 忘了改常量，或反过来。
+fn lt65_moon_mod_version() -> String {
+  let root = lt39_repo_root()
+  let text = lt39_read("\{root}/moon.mod")
+  for line in text.split("\n") {
+    let s = line.trim()
+    if s.has_prefix("version") {
+      match s.find("\"") {
+        None => ()
+        Some(a) => {
+          let rest = s.clamped_view(start=a + 1, end=s.length()).to_owned()
+          match rest.find("\"") {
+            None => ()
+            Some(b) => return rest.clamped_view(start=0, end=b).to_owned()
+          }
+        }
+      }
+    }
+  }
+  abort("moon.mod does not declare a `version = \"...\"` line")
+}
+
+///|
+/// **LT-65-a**：`@lib.version` 必须等于 `moon.mod` 声明的版本。
+///
+/// 修复前：`@lib.version == "0.1.0"`、`moon.mod == "0.2.0"` → 红。
+test "LT-65: library version constant equals the version declared in moon.mod" {
+  let declared = lt65_moon_mod_version()
+  assert_eq(@lib.version, declared)
+}
+
+///|
+/// **LT-65-b**：DEMO §9 的次级计数引用必须等于源码树真实测试条数。
+///
+/// 判据写成「DEMO 里必须字面出现 `§1 的 <真实条数> 条测试`」：任何与真实条数
+/// 不一致的次级引用都会红（新增测试后忘了更新它也会红）。修复前 DEMO 写 344、
+/// 真实 346 → 红。
+test "LT-65: DEMO's secondary '§1 的 N 条测试' reference equals the real count" {
+  let root = lt39_repo_root()
+  let demo = lt39_read("\{root}/docs/DEMO.md")
+  let mut real = 0
+  for row in lt39_actual_tests(root) {
+    real = real + row.1
+  }
+  let needle = "§1 的 \{real} 条测试"
+  assert_true(demo.find(needle) is Some(_))
+}

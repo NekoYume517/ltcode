@@ -537,7 +537,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 346 tests, all pass
+moon test             # 348 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -550,7 +550,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 `preferred_target = "wasm"`。CI 取 CDN 的 `latest`，然后硬校验 `moon` 不低于
 `0.1.20261124`、`moonc` 不低于 `v1.0.0-rc1`：CDN 只发布 `latest`（带日期的版本 403），
 能钉住的是**语法级别**而不是某个字节版本，所以约束写成「不得更旧」。
-2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 346 个用例在
+2026-11-30 的工具链 1.0 迁移实测记录见 `../HANDOVER.md` 第三十二节；本仓 348 个用例在
 `wasm`、`wasm-gc`、`js` 三个后端全过，**没有需要改语法的断裂**，只改了一处 js 的 argv 起点。
 
 > **为什么这里不写警告数**：警告数不是本仓的不变量，而是「工具链版本 + lint 集」
@@ -560,7 +560,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（346 条，按 `^test "` 计数）：
+测试分布（348 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -617,7 +617,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `duplicate_arg_test.mbt` | 5 | 重复 `--key` 报用法错误并点名键与出现次数；值相同也算重复；`=` 形式与分离形式混用同样算；不重复时放行（LT46，2026-11-27 审计） |
 | `pack_params_single_source_test.mbt` | 4 | 容器头里的 (c, delta) **只有一个来源**：Encoder 记的是量化值（c=1000 → 255 而非原始 1000，非网格 c=0.014 → 1）、流式入口没有参数可传所以头恒等于编码器的值（与「亲手按 2.55 打包」逐字节相同）、老入口喂不匹配的符号产出的容器**必然**报 CorruptionDetected（症状钉死）且 erify_symbols_match_params 能在写盘前抓住、抽查 symbols[0] 的漏检率实测（K=4 参数差一格 → 256/256 全漏）（LT-59，2026-11-29 审计） |
 | `small_k_solvability_test.mbt` | 4 | 小 K 的默认可解性是**种子的函数**：seed ∈ [0,255] 穷举下 K=1/2/3/4 分别 256/233/227/200 解得开（K=1 是结构性必然，见 loyd_subset 的度数钳位）；默认种子在 K=2/3/4 上解不开、--seed 1 解得开两组都钉住；--count 8K 四档 256/256（LT-58，2026-11-29 审计，更正 README 的「K≤4 必然解不开」） |
-| `doc_count_lock_test.mbt` | 6 | 本文档自身：声称的测试总数 == 源码树真实条数、表格各行之和 == 总数、每个测试文件都有一行、DEMO §3 转录与真实输出一致、§1 与 README 计数一致、**逐行数字 == 该文件真实条数**（最后一条是 LT-57 补的：前几条只锁总和，把数字在行间挪一下谁都看不见）（LT39，2026-11-27 审计；LT-57 补一行） |
+| `doc_count_lock_test.mbt` | 8 | 本文档自身：声称的测试总数 == 源码树真实条数、表格各行之和 == 总数、每个测试文件都有一行、DEMO §3 转录与真实输出一致、§1 与 README 计数一致、**逐行数字 == 该文件真实条数**（最后一条是 LT-57 补的：前几条只锁总和，把数字在行间挪一下谁都看不见）（LT39，2026-11-27 审计；LT-57 补一行；LT-65 补 version 常量与 DEMO 次级计数两条） |
 | `doc_warning_lock_test.mbt` | 3 | 本文档自身：README / DEMO §1 / DEMO 正文都不得再把**精确警告数**写成事实；年表的历史实测值豁免（LT40，2026-11-28 审计） |
 | `malformed_header_test.mbt` | 7 | 恶意声明头**主动构造**矩阵：字段互相矛盾、`count_max` 整除边界、符号体短一字节、尾部多一字节、体积超限在分配前拒、K=max 单符号（LT41，2026-11-28 审计） |
 | `decode_complexity_test.mbt` | 3 | 解码复杂度**线性**的零噪声判据：`count` 翻倍时 `subset_slots`/`xor_bytes` 只约翻倍（区间 [1.5,2.4]，排除平方）、`symbol_len` 翻倍时 `xor_bytes` 翻倍（字节量纲）、`K=1` 时 `subset_slots` 精确等于 Σ\|subset\|（LT44，2026-11-29 审计） |
