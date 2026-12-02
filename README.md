@@ -484,8 +484,24 @@ $ echo $?
   4 KB 输入的 `--count` 可用上限从 89388 抬到 268164（实测 389.5 / 1031.6 MiB，
   后者 = 1.0076 GiB，仍压在同一个 1 GiB 内侧）。
 - 度量（`simulate` / `curve` / `distcmp`）：**真实字节** `trials × max(K, received) ×
-  symbol_len × degree_factor_bound(K) <= 6e9`，`degree_factor_bound(K) = ceil(ln K) + 6`
+  symbol_len × degree_factor_bound(K) <= 6e9`，其中 `n = ceil(ln K)`、
+  `degree_factor_bound(K) = n + 6`（`n <= 9`）或 `2n - 3`（`n >= 10`），钳到 `[7, 64]`
   —— 少乘平均度会低估约 9 倍（LT32；实测 91.0 s / 48.5 s 两档被拒，边界 288 trials = 27.9 s 放行）。
+  LT-66（2026-12-03 审计）修正了这条乘数本身：旧式 `n + 6` 只是 `≈ 1·ln K`，
+  而平均度的真实增长是 `≈ 1.5·ln K`（τ 尖峰贡献 `ln(R/δ) ≈ ln ln K + 0.5·ln K`），
+  于是**从 K ≈ 5e4 起它就不是上界了**。实测（`E[d] = Σ d·μ(d)` 由 pmf 求和；
+  K=65536 时解析 18.03 对 peel 实测的 `subset_slots / received` 18.20）：
+
+  | K | `E[d]` | 旧式 | 旧式/实测 | 新式 |
+  |---:|---:|---:|---:|---:|
+  | 10 000 | 14.50 | 16 | 1.10 | 17 |
+  | 59 874 | 17.87 | 17 | **0.95** | 19 |
+  | 262 144 | 20.52 | 19 | **0.93** | 23 |
+  | 1 048 576 | 22.94 | 20 | **0.87** | 25 |
+
+  低估 15% 等于把 6e9 的真实预算悄悄放宽到 ≈ 7e9（38 s → 44 s）。新式对
+  `K <= 2^20` 的每一档都是上界（最紧的两档余量 6%），而 `K <= 8103` 的取值
+  逐位不变（`K=100 → 11`、`K=1000 → 13`，既有判据与 288/289 边界都不动）。
 
 ## 不做什么（明确的设计选择，不是缺陷）
 
@@ -537,7 +553,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 348 tests, all pass
+moon test             # 349 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -560,7 +576,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（348 条，按 `^test "` 计数）：
+测试分布（349 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -598,7 +614,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `solvability_note_wbtest.mbt` | 6 | `encode` 末尾可解性验算：解不出必说、解得出逐字不变、闸门 `count <= 4096`、`--count 0` 优先（2026-11-12 followup） |
 | `metric_work_bytes_wbtest.mbt` | 4 | 工作预算的**字节轴**：`--symbol-len` 组合被拦、默认 sl 不误伤、上界±1、全部文档命令逐条代进（2026-11-17 审计） |
 | `container_bytes_bound_test.mbt` | 4 | `encode` 的完整容器文件上限 1 GiB（含 43 字节头）、精确边界、零符号容器与文档 encode 命令不误伤（LT27 复核） |
-| `metric_degree_axis_wbtest.mbt` | 4 | 字节轴补上平均度上界（91.0 s / 48.5 s 两档被拒）、默认 sl 与文档度量命令不误伤、6e9 边界 288/289（LT32，2026-11-21 审计） |
+| `metric_degree_axis_wbtest.mbt` | 5 | 字节轴补上平均度上界（91.0 s / 48.5 s 两档被拒）、默认 sl 与文档度量命令不误伤、6e9 边界 288/289（LT32，2026-11-21 审计）；LT-66 让这条平均度上界对 `K <= 2^20` 恒成立（旧式从 K≈5e4 起落到实测 `E[d]` 下面，2^20 处低估 1.147×）（2026-12-03 审计） |
 | `encode_peak_budget_test.mbt` | 6 | `encode_peak_bytes` = payload + **(K+1)×sl** + 43 + **3×**count×(4+sl)、源块那一份被数进去（700 MiB 实测爆点）、`3×body` 不再回绕成负数、两条实测爆点被拒、边界精确、负值/超 Int32/K 超上限先拒（LT30，2026-11-21 审计；公式由 LT47 与 LT55 修正） |
 | `encode_peak_streaming_budget_test.mbt` | 3 | 流式路径的峰值口径 = payload + (K+1)×sl + 43 + **1 份**符号区：与 array 版正好差两份、零符号时两版相同、边界精确（`--count` 268164 放行 / 268165 拒）、同一套域校验（LT55，2026-11-29 审计） |
 | `encode_peak_true_budget_test.mbt` | 3 | 峰值判据**实测校准**：旧式只数一份符号区、实测是它的 3.06 倍（闸门边界内 3134 MiB 对声明 1024 MiB）；新式数 work / Bytes 副本 / pack out 三份；边界仍精确；文档里的 encode 命令仍全放行（LT47，2026-11-27 审计） |
