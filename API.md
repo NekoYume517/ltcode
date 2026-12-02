@@ -315,6 +315,15 @@ pub(all) struct DecodeStats {
   inconsistent : Int      // 收到的符号互相矛盾时为非 0
 } derive(Eq, Debug)
 
+**`inconsistent` 的语义（LT-67，2026-12-03 审计修正）**：它是**真的**矛盾计数器 ——
+每当一条方程在只剩一个未知源 `s` 时，其累积值与该源已解出的值不同，就 +1。
+修复前它恒为 0：`peel` 对 `alive[r2] == 1` 的那条方程无条件 XOR 并清零，连出队
+的机会都没有，于是「同一个源上的两条独立观测」从未被比对过。实测（K=12、seed=99、
+源 6 上 index 5 与 index 129，错的那条排在前面）修复前是
+`Complete` + 载荷错误 + `inconsistent=0`；修复后同一输入 `inconsistent=17`。
+容器路径不依赖它 —— `decode_verified` 用 `payload_hash` 抓这一类损坏；
+本字段是给**直接调用库**的用户（拿不到容器头哈希时）的诊断信号。
+
 /// PLAN §6 的签名：解不出是 Incomplete（正常返回值），错误才 raise。
 pub fn decode(seed : UInt64, k : Int, symbol_len : Int, received : Array[ReceivedSymbol])
   -> DecodeResult raise LtError

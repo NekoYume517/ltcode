@@ -108,6 +108,22 @@ pub(all) struct DecodeStats {
 }
 
 ///|
+/// 逐字节相等。`inconsistent` 的比对用它（而不是 `Bytes ==`），因为这里
+/// 比的是两块**同一 `symbol_len`** 的工作区，语义是「这两个值是不是同一个
+/// 源符号」，与容器的值语义无关。
+fn bytes_equal(a : FixedArray[Byte], b : FixedArray[Byte]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i = 0; i < a.length(); i = i + 1 {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// 完整解码：给定 `(seed, K, symbol_len, received)`。
 /// 使用默认参数 `c=0.1, δ=0.5` —— 与 `Encoder::new` 的默认值一致，
 /// 否则子集会算错（参数决定抽样，不是性能旋钮）。
@@ -258,6 +274,8 @@ fn peel(
   let mut resolved_count = 0
   let mut xor_bytes = 0
   let mut inconsistent = 0
+  // LT-67：某个符号是否已经被当作「s 的独立观测」比对过（每个符号至多一次）
+  let witnessed : FixedArray[Bool] = FixedArray::make(n, false)
   let mut qhead = 0
   while qhead < queue.length() {
     let r = queue[qhead]
@@ -294,6 +312,22 @@ fn peel(
       let r2 = rev[idx]
       if alive[r2] == 0 {
         continue
+      }
+      // LT-67：`alive[r2] == 1` 且 s 是它唯一剩下的未知 —— 那么 `acc[r2]`
+      // **就是** r2 对 s 的独立观测。它与刚解出的值必须一致；不一致说明
+      // 收到的方程互相矛盾。
+      //
+      // 修复前这里无条件 XOR 并 `alive[r2] = 0`，于是这条方程连出队的机会
+      // 都没有（队列里的那一份被 `alive[r] != 1` 挡掉），矛盾被**静默吞掉**，
+      // `inconsistent` 恒为 0。实测（K=12、seed=99、源 6 上 index 5 与
+      // index 129，错的那条排在前面）：`Complete` + 载荷错误 +
+      // `inconsistent=0`。`inconsistent_test.mbt` 的 LT-I 只证明了
+      // `target < 0` 那条分支不可达，与这件事无关。
+      if alive[r2] == 1 && !witnessed[r2] {
+        witnessed[r2] = true
+        if !bytes_equal(acc[r2], acc[r]) {
+          inconsistent = inconsistent + 1
+        }
       }
       // acc[r2] ^= acc[r]（此刻 acc[r] 就是源 s 的值）
       for j = 0; j < symbol_len; j = j + 1 {

@@ -60,7 +60,20 @@ test "LT-I: inconsistent is 0 on every reachable input shape" {
   assert_true(!r2.is_complete())
   inspect(s2.inconsistent, content="0")
 
-  // 3) 篡改（§5b 那个用例的形态）：改了字节也不该让计数器动
+  // 3) 篡改（§5b 那个用例的形态）。
+  //
+  // **LT-67（2026-12-03 审计）修正了这里的期望值**：修复前这条断言写的是
+  // `content="0"`，理由是「改了字节也不该让计数器动」。那个理由本身是错的 ——
+  // 这个字段的文档定义（`API.md:315`）就是「收到的符号互相矛盾时为非 0」，
+  // 而「一个字节被改」恰恰会让**冗余方程之间**出现矛盾。它当时恒为 0 不是
+  // 因为「没有矛盾」，而是因为 `peel` 从不比对同一个源上的两条独立观测：
+  // `alive[r2] == 1` 的那条方程被无条件 XOR 并 `alive[r2] = 0`，连出队的
+  // 机会都没有。
+  //
+  // 修复后这里实测 `inconsistent = 17`，而解码仍然返回 `Complete` 且载荷
+  // **错误** —— 这正是 `payload_hash` 存在的理由（容器路径
+  // `decode_verified` 会报 `CorruptionDetected`），也说明这个计数器现在
+  // 真的在做事。断言改成 `> 0`：既锁住「矛盾被数出来」，又不依赖具体条数。
   let tampered : Array[ReceivedSymbol] = []
   for i, sym in full {
     if i == 0 {
@@ -74,10 +87,15 @@ test "LT-I: inconsistent is 0 on every reachable input shape" {
       tampered.push(sym)
     }
   }
-  let (_r3, s3) = decode_with_stats(7UL, k, 4, tampered, 0.1, 0.5) catch {
+  let (r3, s3) = decode_with_stats(7UL, k, 4, tampered, 0.1, 0.5) catch {
     _ => abort("decode raised")
   }
-  inspect(s3.inconsistent, content="0")
+  inspect(s3.inconsistent > 0, content="true")
+  // 这个形态同时也是 §5b 那个缺陷：剥皮照常"成功"，载荷是错的。
+  match r3 {
+    Complete(_) => ()
+    Incomplete(_, _) => abort("tampered full set should still peel to Complete")
+  }
 
   // 4) 零符号
   let (_r4, s4) = decode_with_stats(7UL, k, 4, [], 0.1, 0.5) catch {

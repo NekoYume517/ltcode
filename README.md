@@ -553,7 +553,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 349 tests, all pass
+moon test             # 351 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -576,7 +576,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（349 条，按 `^test "` 计数）：
+测试分布（351 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -601,7 +601,8 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `verified_test.mbt` | 3 | 完好容器通过校验、篡改必 raise `CorruptionDetected` |
 | `peel_invariant_test.mbt` | 1 | 剥皮**全不变式**：不枚举输入而是枚举容器形态（精确重复 / 冲突 / 越界下标 / 多余方程 / 缺方程 / 全噪声），每一种都断言 `Complete ⟹ 载荷逐字节正确`、`Incomplete ⟹ 不落盘`、`Corruption ⟹ 哈希不符`（LT48，2026-11-27 审计） |
 | `symbol_test.mbt` | 3 | `reassemble` 逐字节还原、按 `payload_len` 截零、空输入不 panic |
-| `inconsistent_test.mbt` | 2 | `DecodeStats.inconsistent` 结构性恒 0 的护栏 |
+| `inconsistent_test.mbt` | 2 | `DecodeStats.inconsistent` 的护栏：干净输入恒 0；**篡改形态下必须非 0**（LT-67 修正了这条期望值 —— 修复前它锁的是「恒 0」，而那正是缺陷本身） |
+| `inconsistent_reachable_test.mbt` | 2 | `inconsistent` 真的可达：同一源上两条互相矛盾的度 1 方程必须被数出来（错的那条排前面），且干净流仍恒 0（LT-67，2026-12-03 审计） |
 | `independent_sweep_test.mbt` | 3 | 130 组 encode/decode 对独立于 `decode_success_rate` 的往返扫描；只收 `symbols(60, 2k)` 的断点续收 + 重复下标（2026-11-23） |
 | `parse_args_value_test.mbt` | 3 | `--key` 缺值时不吞下一个 `--flag`、末尾缺值读作缺失（LT31，2026-11-21 审计） |
 | `cli_test.mbt` | 14 | 参数三态（缺席/合法/非法）、`--seed` 显式 `0x`、负值与溢出拒绝、非有限值拒绝、overhead 严格拒绝、退出码语义判别 |
