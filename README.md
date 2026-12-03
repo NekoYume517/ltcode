@@ -553,7 +553,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 351 tests, all pass
+moon test             # 352 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -576,7 +576,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（351 条，按 `^test "` 计数）：
+测试分布（352 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -605,7 +605,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `inconsistent_reachable_test.mbt` | 2 | `inconsistent` 真的可达：同一源上两条互相矛盾的度 1 方程必须被数出来（错的那条排前面），且干净流仍恒 0（LT-67，2026-12-03 审计） |
 | `independent_sweep_test.mbt` | 3 | 130 组 encode/decode 对独立于 `decode_success_rate` 的往返扫描；只收 `symbols(60, 2k)` 的断点续收 + 重复下标（2026-11-23） |
 | `parse_args_value_test.mbt` | 3 | `--key` 缺值时不吞下一个 `--flag`、末尾缺值读作缺失（LT31，2026-11-21 审计） |
-| `cli_test.mbt` | 14 | 参数三态（缺席/合法/非法）、`--seed` 显式 `0x`、负值与溢出拒绝、非有限值拒绝、overhead 严格拒绝、退出码语义判别 |
+| `cli_test.mbt` | 15 | 参数三态（缺席/合法/非法）、`--seed` 显式 `0x`、负值与溢出拒绝、非有限值拒绝、overhead 严格拒绝、退出码语义判别、交叉核对无方向 + stall 提示边界（LT68） |
 | `unknown_flag_test.mbt` | 7 | 未知 `--flag` 与位置参数报用法错误 |
 | `default_count_test.mbt` | 5 | 默认 `--count` 是 `ceil(1.5K)+1`（含奇数 K 的分水岭）、触顶时说明「默认值超限」 |
 | `symbols_bound_test.mbt` | 1 | `--symbols` 上界在用法层判、文案点名 `--symbols` 而非输入文件（2026-11-11 审计） |

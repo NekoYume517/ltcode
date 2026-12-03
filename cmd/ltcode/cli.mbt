@@ -632,6 +632,49 @@ pub fn should_verify_solvability(count : Int32) -> Bool {
 }
 
 ///|
+/// `--symbols` 与容器 K 的一致性文案（空串 = 一致）。
+///
+/// **契约：给了就必须一致，没有方向。** 只判 `k > container.k` 会让
+/// `--symbols 5`（小于容器 K）静默通过 —— 实测（LT68，2026-12-03
+/// 变异审计）那时 decode 照常 exit 0 并打印 `checksum verified`，
+/// 而用户以为自己核对过了。一个只在一个方向上生效的核对项，等于没有
+/// 核对：它给的是假保证，比不查更坏（同 LT-59 的论证）。
+pub fn symbols_mismatch_msg(k : Int32, container_k : Int32) -> String {
+  if k == container_k {
+    ""
+  } else {
+    "--symbols \{k} does not match container K=\{container_k}"
+  }
+}
+
+///|
+/// `--seed` 与容器 seed 的一致性文案（空串 = 一致）。与
+/// `symbols_mismatch_msg` 同一条契约：不一致就是不一致，与大小无关。
+pub fn seed_mismatch_msg(s : UInt64, container_seed : UInt64) -> String {
+  if s == container_seed {
+    ""
+  } else {
+    "--seed \{s} does not match container seed=\{container_seed}"
+  }
+}
+
+///|
+/// 「符号数已经 >= K 却仍然剥皮卡住」那一行提示（空串 = 不打印）。
+///
+/// 边界是 `>= K`，`count == K` 正是最该说话的那一格：用户按 K 个符号
+/// 发过来、结果解不开，这时"要么再发几个、要么头参数不对"是唯一可操作
+/// 的信息。写成 `> K` 会让这一格彻底静默 —— 实测（LT68，2026-12-03
+/// 变异审计）那时 decode 只留一句 `INCOMPLETE`，用户不知道该重传还是
+/// 该丢弃。
+pub fn stall_note(symbol_count : Int32, k : Int32) -> String {
+  if symbol_count >= k {
+    "  note: this container already carries \{symbol_count} symbols for K=\{k} yet peeling stalled; either more symbols are needed, or its header parameters (c_q/delta_q/K) do not match the symbols that were encoded"
+  } else {
+    ""
+  }
+}
+
+///|
 /// 解不出时那一行提示。`missing <= 0` 返回空串（与各 guard / `encode_note`
 /// 同形状：调用点只管 `if !msg.is_empty()`）。
 ///
@@ -1174,12 +1217,14 @@ fn cmd_decode(args : Args) -> Unit {
       exit_usage()
       return
     }
-    Present(k) =>
-      if k != container.k {
-        arg_error("--symbols \{k} does not match container K=\{container.k}")
+    Present(k) => {
+      let msg = symbols_mismatch_msg(k, container.k)
+      if !msg.is_empty() {
+        arg_error(msg)
         exit_usage()
         return
       }
+    }
   }
   match args.uint64("seed") {
     Absent => ()
@@ -1188,19 +1233,26 @@ fn cmd_decode(args : Args) -> Unit {
       exit_usage()
       return
     }
-    Present(s) =>
-      if s != container.seed {
-        arg_error("--seed \{s} does not match container seed=\{container.seed}")
+    Present(s) => {
+      let msg = seed_mismatch_msg(s, container.seed)
+      if !msg.is_empty() {
+        arg_error(msg)
         exit_usage()
         return
       }
+    }
   }
   // **逐字节校验**由库内的 `decode_verified` 负责（PLAN §9）：
   // 剥皮本身发现不了「收到的符号互相矛盾」—— 一个被改过的度 1 符号
   // 会让解出来的源符号直接是错的，而解码仍然报 Complete。
   // 因此"成功"的定义里必须含哈希比对，且这个比对只在库里有**一份**实现
   // （CLI 不重复写一遍，否则迟早两边不一致）。
-  let result = @lib.decode_verified(container) catch {
+  // LT68（2026-12-03 变异审计）：写盘的字节**必须**是 `decode_verified_payload`
+  // 刚核对过哈希的那一块。修复前这里是 `decode_verified` + 再一次
+  // `reassemble(sources, container.payload_len)`；第二次的产物没有任何哈希
+  // 覆盖它，把长度改成 `payload_len - 1` 就能让输出少一字节、exit 0、
+  // 并照样打印 `(checksum verified)`，而 351 条测试全绿。
+  let (result, verified) = @lib.decode_verified_payload(container) catch {
     @lib.CorruptionDetected(actual, expected) => {
       arg_error(
         "decoded payload FAILED checksum: got 0x\{actual.to_string(radix=16)}, expected 0x\{expected.to_string(radix=16)}",
@@ -1219,8 +1271,13 @@ fn cmd_decode(args : Args) -> Unit {
     }
   }
   match result {
-    @lib.Complete(sources) => {
-      let bytes = @lib.reassemble(sources, container.payload_len)
+    @lib.Complete(_) => {
+      // LT68：不再自己 reassemble —— 少一字节这类偏差在结构上不可构造。
+      let bytes = match verified {
+        Some(b) => b
+        None =>
+          abort("internal: Complete must carry the checksum-verified bytes")
+      }
       match write_file(out_path, bytes) {
         None => {
           arg_error("cannot write '\{out_path}'")
@@ -1259,10 +1316,9 @@ fn cmd_decode(args : Args) -> Unit {
       //
       // 能做的是**让诊断可操作**：符号数已经 >= K 却仍然剥皮卡住时（正常
       // overhead>=1 很少全卡），多给一行，把两种可能和各自的下一步都说出来。
-      if container.symbols.length() >= container.k {
-        println(
-          "  note: this container already carries \{container.symbols.length()} symbols for K=\{container.k} yet peeling stalled; either more symbols are needed, or its header parameters (c_q/delta_q/K) do not match the symbols that were encoded",
-        )
+      let note = stall_note(container.symbols.length(), container.k)
+      if !note.is_empty() {
+        println(note)
       }
       exit_incomplete()
     }

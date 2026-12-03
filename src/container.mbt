@@ -1014,6 +1014,29 @@ pub fn unpack_container(data : Bytes) -> Container raise LtError {
 /// 后者必须 raise 而不是返回 `Incomplete` —— 它跟"数据不够"是两件事。
 /// 数据不够再要几个符号就行；哈希不符说明数据本身是坏的，再要也没用。
 pub fn decode_verified(container : Container) -> DecodeResult raise LtError {
+  decode_verified_payload(container).0
+}
+
+///|
+/// 与 `decode_verified` 同一个入口，但**把校验过的那块字节一起交出来**。
+///
+/// ## 为什么需要它（LT68，2026-12-03 变异审计）
+///
+/// `decode_verified` 的 `Complete` 只带源符号：它内部 reassemble 出一块
+/// 字节、算哈希、核对通过，然后把那块字节**丢掉**。调用方要写盘就必须
+/// 再 `reassemble` 一次 —— 而第二次的产物从来没有被任何哈希覆盖。
+///
+/// 实测：把 CLI 那一次的长度改成 `payload_len - 1`，输出少一字节、
+/// 退出码 0、仍然打印 `(checksum verified)`，src 232 条 + cmd 119 条
+/// **全绿**。校验的是 A，写出去的是 B —— 这正是「成功但内容错误」的
+/// 唯一来源，也是本仓最不能接受的那一类。
+///
+/// 所以把「已校验字节」提升成返回值的一部分：`Complete` 时它一定是
+/// `Some(bytes)`，调用方没有第二个位置可以自己再算一次长度，这类偏差
+/// 在结构上不再可构造。`Incomplete` 时为 `None`（没有可校验的完整字节）。
+pub fn decode_verified_payload(
+  container : Container,
+) -> (DecodeResult, Bytes?) raise LtError {
   // Container 也是 pub(all)：与 unpack 一样，verified 入口必须先拒绝非法的
   // payload_len。否则 reassemble 会按 0 裁成空串（或对超长值静默止于实际
   // 字节），调用者只要配上裁切结果的哈希，就能得到 Complete 假成功。
@@ -1055,7 +1078,7 @@ pub fn decode_verified(container : Container) -> DecodeResult raise LtError {
     container.delta,
   )
   match result {
-    Incomplete(_, _) => result
+    Incomplete(_, _) => (result, None)
     Complete(sources) => {
       let decoded_len = checked_allocation_length(
         "decoded_bytes",
@@ -1066,7 +1089,9 @@ pub fn decode_verified(container : Container) -> DecodeResult raise LtError {
       if actual != container.payload_hash {
         raise LtError::CorruptionDetected(actual, container.payload_hash)
       }
-      result
+      // 返回的就是刚被 `payload_hash` 覆盖过的那一块，调用方不需要
+      // （也不该）再用 `container.payload_len` 重算一次。
+      (result, Some(bytes))
     }
   }
 }

@@ -258,17 +258,26 @@ test "container: wrong version is rejected with UnsupportedVersion" {
   let payload = sample_payload(block)
   let symbols : Array[Symbol] = [Symbol::{ index: 0, data: b"\x01\x02", }]
   let packed = pack_ok(block, 1UL, payload, 0.1, 0.5, symbols)
-  let arr = packed.to_array()
-  arr[4] = (container_version + 1).to_byte()
-  try {
-    let _ = unpack_container(Bytes::from_array(arr))
-    abort("expected version rejection")
-  } catch {
-    UnsupportedVersion(found, expected) => {
-      inspect(found, content="\{container_version + 1}")
-      inspect(expected, content="\{container_version}")
+  // LT68（2026-12-03 变异审计）：**两个方向都要锁**。
+  //
+  // 修复前只放 `container_version + 1`，于是把判据改成
+  // `version > container_version` 全仓 351 条测试**全绿** —— 而那时
+  // version 0 / 1（更老的格式，头部没有 payload_hash 字段）会被当成
+  // v2 解析：字段整体错位，产出的可能是「Complete + 内容错误」。
+  // 契约是"版本号不匹配时明确报错、不尝试兼容解析"，不是"更高的版本才拒"。
+  for v in [0, 1, container_version + 1] {
+    let arr = packed.to_array()
+    arr[4] = v.to_byte()
+    try {
+      let _ = unpack_container(Bytes::from_array(arr))
+      abort("expected version rejection for version \{v}")
+    } catch {
+      UnsupportedVersion(found, expected) => {
+        inspect(found, content="\{v}")
+        inspect(expected, content="\{container_version}")
+      }
+      e => abort("wrong error for version mismatch: \{error_text(e)}")
     }
-    e => abort("wrong error for version mismatch: \{error_text(e)}")
   }
 }
 

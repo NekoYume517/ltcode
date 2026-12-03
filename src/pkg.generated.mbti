@@ -38,6 +38,8 @@ pub fn decode_success_rate(Int32, Double, Int32, UInt64, Int32, Double, Double) 
 
 pub fn decode_verified(Container) -> DecodeResult raise LtError
 
+pub fn decode_verified_payload(Container) -> (DecodeResult, Bytes?) raise LtError
+
 pub fn decode_with_stats(UInt64, Int32, Int32, Array[ReceivedSymbol], Double, Double) -> (DecodeResult, DecodeStats) raise LtError
 
 pub fn default_c() -> Double

@@ -323,3 +323,47 @@ test "cli: exit-code semantics distinguish incomplete / corrupt / usage" {
   let truncated = @lib.TruncatedSymbol(3, 43)
   assert_true(@lib.error_text(truncated).contains("truncated"))
 }
+
+///|
+/// **LT68**（2026-12-03 变异审计）：两个可选核对项**没有方向**，且
+/// stall 提示的边界是 `>= K` 而不是 `> K`。
+///
+/// ## 缺陷形态（修复前）
+///
+/// 把判据写成 `k > container.k` / `s > container.seed`，全仓 351 条测试
+/// 依然全绿 —— 因为当时只测了"比容器大"的一侧。实测：
+///
+/// ```text
+///   $ ltcode decode --input g.ltc --symbols 5 --out x.bin
+///   decoded OK: K=10 symbols=20 payload=55 bytes (checksum verified)   ← exit 0
+///   $ ltcode decode --input g.ltc --seed   1 --out x.bin
+///   decoded OK: K=10 symbols=20 payload=55 bytes (checksum verified)   ← exit 0
+/// ```
+///
+/// 用户写了 `--symbols 5`，工具不仅没报错，还打印了 `checksum verified`
+/// —— 一个只在一个方向上生效的核对项给的是**假保证**，比不查更坏
+/// （同 LT-59 的论证）。
+///
+/// 同理把 stall 提示的闸门写成 `> K`：`count == K` 恰好是最该说话的那
+/// 一格（用户按 K 个符号发过来却解不开），却彻底静默。
+test "cli: LT68 param cross-check is bidirectional and stall note owns count == K" {
+  // --symbols：等于 → 通过；两侧不等 → 都要报
+  inspect(@ltcode.symbols_mismatch_msg(10, 10), content="")
+  assert_true(!@ltcode.symbols_mismatch_msg(5, 10).is_empty())
+  assert_true(!@ltcode.symbols_mismatch_msg(15, 10).is_empty())
+  // 文案必须点名两个数，用户才知道该改哪一头
+  assert_true(@ltcode.symbols_mismatch_msg(5, 10).contains("5"))
+  assert_true(@ltcode.symbols_mismatch_msg(5, 10).contains("10"))
+  // --seed：同一条契约，与大小无关
+  inspect(@ltcode.seed_mismatch_msg(3UL, 3UL), content="")
+  assert_true(!@ltcode.seed_mismatch_msg(1UL, 3UL).is_empty())
+  assert_true(!@ltcode.seed_mismatch_msg(99UL, 3UL).is_empty())
+  // stall 提示：count == K 必须说话（>= 的边界），少一个也必须说话
+  assert_true(!@ltcode.stall_note(10, 10).is_empty())
+  assert_true(!@ltcode.stall_note(16, 10).is_empty())
+  inspect(@ltcode.stall_note(9, 10), content="")
+  // 文案里必须同时有当前符号数与 K
+  let note = @ltcode.stall_note(10, 10)
+  assert_true(note.contains("10"))
+  assert_true(note.contains("peeling stalled"))
+}
