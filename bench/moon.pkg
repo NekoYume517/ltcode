@@ -1,0 +1,7 @@
+import {
+  "NekoYume517/ltcode/src" @lib,
+  "moonbitlang/core/bench" @cbench,
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")

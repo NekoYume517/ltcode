@@ -1,0 +1,17 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "NekoYume517/ltcode/bench"
+
+// Values
+
+// Errors
+
+// Types and methods
+type Meas
+
+type Opts
+
+type Sink
+
+// Type aliases
+
+// Traits

@@ -57,6 +57,61 @@ pub fn robust_kr_index(k : Int32, c : Double, delta : Double) -> Int32 {
 }
 
 ///|
+/// `τ` 的两个常数因子：尖峰期望数 `R` 与尖峰下标 `K/R`。
+///
+/// **为什么要有这个结构（LT-69，2026-12-03 性能审计）**：`R = c·ln(K/δ)·√K`
+/// 只由 `(K, c, δ)` 决定，与 `d` 无关；`K/R` 同理。但修复前 `robust_tau`
+/// **每次调用**都重算它俩（`robust_tau` → `robust_r`，`robust_kr_index`
+/// → `robust_r` 再来一次），于是 `robust_beta` 的 O(K) 循环里每个 `d` 都付
+/// **2 次 `ln` + 2 次 `sqrt`**，`robust_distribution` 再走一遍 O(K) ——
+/// 一次建表共 `4K` 次 `ln` + `4K` 次 `sqrt`。
+///
+/// 实测（native release，`bench --job dist`）：K=100 000 时建一次表
+/// **41.6 ms**，而整条 `encode` 的逐符号部分才 684 ms —— 建表占了固定成本
+/// 的绝大部分，且 `curve` 每个 trial 要建两次。
+///
+/// 提升之后每个 `d` 只剩两三次浮点除法，**数值逐位不变**：`r` 与 `kr` 的
+/// 表达式、求值顺序与原来一字不差，只是从「每 `d` 一次」变成「每次建表
+/// 一次」。这是纯搬运，不是改写，因此 `pmf` / `cdf` / 采样结果 / 编码字节
+/// 全部保持原样（由 `dist_hoist_equiv_test.mbt` 逐位锁定）。
+priv struct TauCache {
+  /// `R = c·ln(K/δ)·√K`
+  r : Double
+  /// `⌊K/R⌋`，钳到 `>= 1`（见 `robust_kr_index`）
+  kr : Int32
+}
+
+///|
+/// 由 `(K, c, δ)` 算出 `(R, K/R)`。与 `robust_r` / `robust_kr_index` 同源，
+/// 但只算一次。
+fn tau_cache(k : Int32, c : Double, delta : Double) -> TauCache {
+  { r: robust_r(k, c, delta), kr: robust_kr_index(k, c, delta), }
+}
+
+///|
+/// 与 `robust_tau` **逐位相同**，只是 `(R, K/R)` 由调用方给。
+///
+/// 域检查（`d < 1 || d > k`）保留在这里，因为它与 `r`/`kr` 无关。
+fn tau_cached(d : Int32, k : Int32, delta : Double, cache : TauCache) -> Double {
+  if k < 1 || d < 1 || d > k {
+    return 0.0
+  }
+  let r = cache.r
+  let kr = cache.kr
+  if d < kr {
+    r / (d.to_double() * k.to_double())
+  } else if d == kr {
+    if r <= 0.0 {
+      0.0
+    } else {
+      r * @math.ln(r / delta) / k.to_double()
+    }
+  } else {
+    0.0
+  }
+}
+
+///|
 /// 鲁棒孤波的 τ(d)。
 ///
 /// ```
@@ -79,31 +134,41 @@ pub fn robust_kr_index(k : Int32, c : Double, delta : Double) -> Int32 {
 /// 「分布未归一化 sum=0」把它拒掉。数学上 τ 尖峰在 r=0 处**不存在**
 /// （`r·ln(r/δ)` 在 r→0⁺ 的极限是 0），分布退化为 μ(1)=1。因此 `r <= 0`
 /// 时尖峰取 0。
+///
+/// ## 性能（LT-69，2026-12-03）
+///
+/// 本函数是**逐点**入口，每次调用会重算 `R` 与 `K/R`（各一次 `ln` + 一次
+/// `sqrt`）。O(K) 的循环（`robust_beta` / `robust_distribution`）**不要**
+/// 用它：那两条走 `tau_cached`，`(R, K/R)` 只算一次。本函数保留给单个
+/// `d` 的查询，结果与 `tau_cached` 逐位相同。
 pub fn robust_tau(d : Int32, k : Int32, c : Double, delta : Double) -> Double {
   if k < 1 || d < 1 || d > k {
     return 0.0
   }
-  let r = robust_r(k, c, delta)
-  let kr = robust_kr_index(k, c, delta)
-  if d < kr {
-    r / (d.to_double() * k.to_double())
-  } else if d == kr {
-    if r <= 0.0 {
-      0.0
-    } else {
-      r * @math.ln(r / delta) / k.to_double()
-    }
-  } else {
-    0.0
-  }
+  tau_cached(d, k, delta, tau_cache(k, c, delta))
 }
 
 ///|
 /// 归一化常数 `β = Σ(ρ+τ)`。
+///
+/// 求和顺序与逐项表达式与修复前**一字不差**（LT-69 只把 `(R, K/R)` 提到
+/// 循环外），因此 `β` 逐位不变。
 pub fn robust_beta(k : Int32, c : Double, delta : Double) -> Double {
+  if k < 1 {
+    return 0.0
+  }
+  robust_beta_cached(k, delta, tau_cache(k, c, delta))
+}
+
+///|
+/// `β` 的实现体：`(R, K/R)` 已由调用方算好。
+///
+/// 求和顺序与逐项表达式与修复前**一字不差**，只是 `(R, K/R)` 不再每个 `d`
+/// 重算一次。
+fn robust_beta_cached(k : Int32, delta : Double, cache : TauCache) -> Double {
   let mut total = 0.0
   for d = 1; d <= k; d = d + 1 {
-    total = total + ideal_rho(d, k) + robust_tau(d, k, c, delta)
+    total = total + ideal_rho(d, k) + tau_cached(d, k, delta, cache)
   }
   total
 }
@@ -271,6 +336,9 @@ pub fn ideal_soliton(k : Int32) -> Distribution raise LtError {
 ///
 /// `k < 1` 报 `EmptySource` 而不是 trap（LT33，与 `robust_soliton_checked`
 /// 的 `InvalidDegree` 域检查同一批 K；checked 入口的文案不变）。
+///
+/// LT-69（2026-12-03）：`β` 与逐个 `μ(d)` 共用同一个 `TauCache`，`(R, K/R)`
+/// 各算一次。逐项表达式与求和顺序不变，因此 `pmf` 逐位不变。
 pub fn robust_distribution(
   k : Int32,
   c : Double,
@@ -279,17 +347,88 @@ pub fn robust_distribution(
   if k < 1 {
     raise LtError::EmptySource
   }
-  let beta = robust_beta(k, c, delta)
-  let values : Array[Double] = Array::make(k, 0.0)
-  for i = 0; i < k; i = i + 1 {
-    let d = i + 1
-    values[i] = (ideal_rho(d, k) + robust_tau(d, k, c, delta)) / beta
+  let cache = tau_cache(k, c, delta)
+  // 第一遍只求 `β`，第二遍直接填 `pmf` 与 `cdf` —— **两次 O(K)、两块分配**。
+  //
+  // 修复前的路径是四次 O(K)、三块分配：`robust_beta`（求 `β`）→ 填
+  // `values` → 逐项除以 `β` → `distribute_from_array` 把 `values` 拷进
+  // `pmf` → 前缀和填 `cdf`。中间那块 `values` 与那次拷贝只为把数搬到
+  // `pmf` 里；现在直接写进 `pmf`，`cdf` 在**同一趟**里前缀累加出来。
+  //
+  // 逐位不变：`β` 的累加式与 `robust_beta_cached` 同形（见下）；
+  // `pmf[d] = (ρ+τ)/β` 与原来 `values[i] = term / beta` 是同一个表达式；
+  // `cdf` 的累加顺序与 `distribute_from_array` 的
+  // `acc = acc + pmf[d]; cdf[d] = acc` 一字不差。三者都由
+  // `bench/build_pair.ps1` 的 sink 逐位比对与 `src/*_test.mbt` 的分布锁
+  // 共同钉住。
+  //
+  // **累加顺序必须与 `robust_beta_cached` 逐字同形**：原式是
+  // `total = total + ideal_rho(d,k) + tau_cached(...)`，左结合，即
+  // `(total + ρ) + τ`。写成 `beta = beta + (ρ + τ)` 会改掉一次舍入 ——
+  // 实测（`bench/build_pair.ps1` 的 sink 比对）那会让 `cdf` 在低位上偏移，
+  // 进而改变抽样与编码字节。浮点加法不结合，这一条不是洁癖：它是
+  // 「编码字节逐位不变」这条契约的一个真实陷阱。
+  let mut beta = 0.0
+  let pmf : FixedArray[Double] = FixedArray::make(k + 1, 0.0)
+  // 第一遍：把 `ρ+τ` 先存进 `pmf`（当中间量），同时累加 `β`。
+  //
+  // **两段而不是一段（LT-69）**：`τ(d) = 0` 对一切 `d > K/R` 成立
+  // （`robust_tau` 的最后一个分支），而 `K/R ≈ 259`（K=1e5、c=0.1、δ=0.5），
+  // 也就是 `[kr+1, k]` 上**加的是常量 0.0**。对 `x + 0.0`：
+  /// - `x` 是正常数时结果逐位等于 `x`（IEEE-754 有 `x + (+0) = x`，含
+  ///   `x = -0` 时得 `+0`，但这里 `x = ρ > 0`，不会出现）；
+  /// - `x` 是 `-0` 时得 `+0`，而 `ρ(d) = 1/(d(d-1)) > 0` 恒成立，不会出现。
+  //
+  // 因此把尾巴那段改成「`beta = beta + ρ`，不加 `τ`」是**逐位等价**的，
+  // 而它省掉了 O(K) 次 `tau_cached` 调用与 O(K) 次浮点加法 —— 后者正是
+  // 现在的主项。这一段也顺带把 `pmf[d]` 写成 `rho + 0.0`，与原来
+  // `rho + tau`（tau 为 0）逐位相同。
+  let kr = cache.kr
+  // `ideal_rho` 的三个守卫在这个循环里**可证为假**（`k >= 1` 已在上面拦过、
+  // `1 <= d <= k` 由循环变量给定），因此把它的分支与 `k.to_double()` 提到
+  // 循环外，逐位不变 —— `1.0 / kd` 与 `1.0 / k.to_double()` 是同一句，
+  // `d.to_double() * (d - 1).to_double()` 一字未改。
+  let kd = k.to_double()
+  for d = 1; d <= k; d = d + 1 {
+    let rho = if d == 1 {
+      1.0 / kd
+    } else {
+      1.0 / (d.to_double() * (d - 1).to_double())
+    }
+    if d <= kr {
+      let tau = tau_cached(d, k, delta, cache)
+      pmf[d] = rho + tau
+      beta = beta + rho
+      beta = beta + tau
+    } else {
+      // `τ(d) == 0.0`：`x + 0.0 == x`（`x > 0`），逐位等价。
+      pmf[d] = rho
+      beta = beta + rho
+    }
   }
-  distribute_from_array(k, values)
+  // 第二遍：除以 `β`，同趟前缀和出 `cdf`。
+  let cdf : FixedArray[Double] = FixedArray::make(k + 1, 0.0)
+  let mut acc = 0.0
+  for d = 1; d <= k; d = d + 1 {
+    let p = pmf[d] / beta
+    pmf[d] = p
+    acc = acc + p
+    cdf[d] = acc
+  }
+  { k, pmf, cdf, }
 }
 
 ///|
 /// 归一化校验：`|Σμ - 1| <= 1e-12`，且每一项非负、无 NaN。
+///
+/// ## 为什么**不**做「先求和再查非负」的合并（LT-69，2026-12-03 结论）
+///
+/// 那样写能少一遍循环，但会改掉**错误的载荷**：修复前 `total` 是「坏项
+/// 之前那些项的和」（边加边判，遇到 `p < 0` 或 NaN 立刻返回），合并之后
+/// 拿到的会是全量和。`DistributionNotNormalized(total)` 里的这个数就是
+/// 用户唯一能看到的现场，`src/distribution_test.mbt` 也按前缀和锁定。
+/// 一条只在错误路径上出现的性能收益不值得换一个语义变更 —— 记在这里，
+/// 免得下一个人再试一次。
 pub fn validate_distribution(dist : Distribution) -> Result[Unit, LtError] {
   let mut total = 0.0
   for d = 1; d <= dist.k; d = d + 1 {

@@ -242,6 +242,7 @@ pub struct Ltrng {
 }
 pub fn Ltrng::new(UInt64) -> Self
 pub fn Ltrng::next_below(Self, Int32) -> Int32
+pub fn Ltrng::next_byte(Self) -> Byte
 pub fn Ltrng::next_double(Self) -> Double
 pub fn Ltrng::next_u64(Self) -> UInt64
 

@@ -145,7 +145,7 @@ pub fn guard_overhead(k : Int32, overhead : Double) -> String {
   if overhead.is_nan() || overhead.is_inf() {
     "--overhead must be a finite number, got \{overhead}"
   } else {
-    let received = received_count_checked(k, overhead)
+    let received = @lib.received_count(k, overhead)
     if received > LT_MAX_RECEIVED {
       "--overhead \{overhead} at K=\{k} needs \{received} symbols, above the limit of \{LT_MAX_RECEIVED}; raise K instead of overhead"
     } else {
@@ -347,7 +347,7 @@ pub fn guard_work_scaled(
   if trials <= 0 {
     return ""
   }
-  let received = received_count_checked(k, overhead)
+  let received = @lib.received_count(k, overhead)
   let per_trial = if k > received { k } else { received }
   let work = trials.to_int64() * per_trial.to_int64() * dist_factor.to_int64()
   if work > LT_MAX_WORK {
@@ -547,7 +547,7 @@ fn check_metric_magnitudes_scaled(
     // LT10：累计整条命令的总量。走到这里时每点已是 <= 2e6 符号操作、
     // <= 2e9 字节，且点数 <= 64，因此两项最大 1.28e8 / 1.28e11，Int64
     // 不会回绕。
-    let received = received_count_checked(k, oh)
+    let received = @lib.received_count(k, oh)
     let per_trial = if k > received { k } else { received }
     let point_work = trials.to_int64() *
       per_trial.to_int64() *
@@ -561,28 +561,15 @@ fn check_metric_magnitudes_scaled(
   guard_work_total(overheads.length(), trials, total_work, total_bytes)
 }
 
-///|
-/// `floor(K × overhead)`，与 `@lib.received_count` **同一个公式**，
-/// 但**不在 Int32 上饱和**：超限时返回 `Int32` 最大值让守卫看得见。
-///
-/// 为什么不直接用库里的 `received_count`：它的 `.to_int()` 会把 2.5e9 与
-/// 1e300 都饱和成 2147483647 —— 那个值**看起来**只比上限大一倍，而真实
-/// 请求是 100 万倍。守卫需要知道"到底多大"才能说清话。
-fn received_count_checked(k : Int32, overhead : Double) -> Int32 {
-  if overhead <= 0.0 || k <= 0 {
-    0
-  } else {
-    let n = (k.to_double() * overhead).to_int()
-    // 饱和语义：要么 Double 本身已经 > Int32 上限（`to_int` 给出
-    // 2147483647），要么乘积在范围内。两种都不需要再夹一次 ——
-    // 重要的是**守卫拒绝它**，而不是把数字还原出来。
-    if n < 0 {
-      0
-    } else {
-      n
-    }
-  }
-}
+// LT-69（2026-12-03）：这里原本有一个私有副本 `received_count_checked`，
+// 文档声称它「与 `@lib.received_count` 同一个公式，但不在 Int32 上饱和，
+// 超限时返回 Int32 最大值让守卫看得见」。**那句话是假的**：两个函数都写
+// `(k.to_double() * overhead).to_int()`，而 `.to_int()` 对超范围输入本来
+// 就饱和到 2147483647 —— 副本拿到的数字与库函数逐值相同，不多提供一个
+// 信息位。这正是 LT-68 那一类「重复记账」：一份计算，两处实现，其中一处
+// 的描述已经与事实不符。删掉副本，四个调用点直接用 `@lib.received_count`，
+// 行为逐值不变（`src/received_count_duplicate_test.mbt` 用 160 格穷举
+// 把「逐值相同」钉成判据，并单独锁定「饱和叙事为假」这一条）。
 
 ///|
 /// `--count 0` 产出无符号容器时打印的那句提示。

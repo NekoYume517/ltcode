@@ -89,8 +89,10 @@ pub fn random_sources(
   let out : Array[Bytes] = []
   for i = 0; i < k; i = i + 1 {
     let b : FixedArray[Byte] = FixedArray::make(symbol_len, b'\x00')
+    // LT-69：`next_byte` 与 `next_below(256)` 逐位相同（256 是 2 的幂、
+    // 永不拒绝），只是省掉通用取模路径。字节流不变。
     for j = 0; j < symbol_len; j = j + 1 {
-      b[j] = rng.next_below(256).to_byte()
+      b[j] = rng.next_byte()
     }
     out.push(Bytes::from_array(b))
   }

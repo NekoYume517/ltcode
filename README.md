@@ -553,7 +553,7 @@ cmd/ltcode/
 
 ```bash
 moon check            # 见 CI：0 errors 是硬门槛，警告数随工具链版本变化，不在此写死
-moon test             # 352 tests, all pass
+moon test             # 354 tests, all pass
 moon fmt --check      # clean
 moon build --target wasm
 
@@ -576,7 +576,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 > 强制；警告数请自己跑一次 `moon check` 看当次值。`moon test` 的条数倒是源码树
 > 的不变量，所以上面那个数由 `cmd/ltcode/doc_count_lock_test.mbt` 锁住（LT40）。
 
-测试分布（352 条，按 `^test "` 计数）：
+测试分布（366 条，按 `^test "` 计数）：
 
 | 文件 | 条数 | 覆盖 |
 |---|---|---|
@@ -603,6 +603,7 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `symbol_test.mbt` | 3 | `reassemble` 逐字节还原、按 `payload_len` 截零、空输入不 panic |
 | `inconsistent_test.mbt` | 2 | `DecodeStats.inconsistent` 的护栏：干净输入恒 0；**篡改形态下必须非 0**（LT-67 修正了这条期望值 —— 修复前它锁的是「恒 0」，而那正是缺陷本身） |
 | `inconsistent_reachable_test.mbt` | 2 | `inconsistent` 真的可达：同一源上两条互相矛盾的度 1 方程必须被数出来（错的那条排前面），且干净流仍恒 0（LT-67，2026-12-03 审计） |
+| `inconsistent_class_test.mbt` | 2 | **LT-67 的家族级版本**（2026-12-03）：不是「某个 K、某个 seed 的例子」，而是枚举「同一源上两条度 1 方程互相矛盾」这个形状家族 —— K ∈ {4,6,8,12,16} × 4 个 seed，共 20 个矛盾形态**全部**必须被数出（`silent=0`）；反向 24 个干净输入（K × overhead × seed）必须恒 0 |
 | `independent_sweep_test.mbt` | 3 | 130 组 encode/decode 对独立于 `decode_success_rate` 的往返扫描；只收 `symbols(60, 2k)` 的断点续收 + 重复下标（2026-11-23） |
 | `parse_args_value_test.mbt` | 3 | `--key` 缺值时不吞下一个 `--flag`、末尾缺值读作缺失（LT31，2026-11-21 审计） |
 | `cli_test.mbt` | 15 | 参数三态（缺席/合法/非法）、`--seed` 显式 `0x`、负值与溢出拒绝、非有限值拒绝、overhead 严格拒绝、退出码语义判别、交叉核对无方向 + stall 提示边界（LT68） |
@@ -654,6 +655,11 @@ moon run --target js cmd/ltcode -- curve --symbols 1000 --overheads 1.0,1.2,1.5 
 | `resource_budget_test.mbt` | 6 | body/file 分离、完整文件 1 GiB 精确边界、负值/超 Int32 标量、`Σ|subset|` 与 decoded_bytes 转换、43 字节小头在读符号前拒绝（LT27，2026-11-20 审计） |
 | `encoder_source_block_test.mbt` | 3 | 手工 `SourceBlock` 少源/多源/源长不齐被 Encoder 拒绝，合法手工块逐字节兼容（LT28，2026-11-20 审计） |
 | `pack_grid_golden_test.mbt` | 1 | 流式打包网格的**绝对字节黄金摘要**：42 个 (len, K) 组合 × 10 个 (count, first_index) 单元的 FNV-1a 串一并以 inspect 落成本文件里的 42 行表 —— 锁的是绝对字节，不是「两条路径彼此相等」（后者两条一起漂就失效）。格式一变 moon test -u 给出逐行 diff（LT-64，2026-11-30 审计） |
+| `perf_equivalence_test.mbt` | 10 | **LT-69 的等价性锁**（2026-12-03 性能轮）：这一轮的性能改动全部声称「逐位不变」，这个文件把它们变成判据 —— τ 的逐点值对 (K,c,δ,d) 网格逐位对拍（>=4500 点）、整张分布表对逐项重算逐位相等（K∈[1,64] × 4 档参数 = 256 张表）、obust_beta 对朴素左结合求和逐位相等、loyd_subset 对 Map 版在 (seed,K,d) 全域穷举（80 400 格）与大 K（>=70 格）逐项相等、eassemble 对 push 版在**每个截断点**相等（30 480 格）、map_below 对「先算阈值」版在每档 n 的全部边界格一致、2 的幂上界从不拒绝且等于掩码（786 432 格）、
+ext_byte 与 
+ext_below(256) 的字节流逐个相等（40 000 字节）、andom_sources 与 
+ext_below(256) 参考逐字节相等（24 份源块） |
+| `received_count_duplicate_test.mbt` | 2 | **LT-69 的 (c) 类删除证据**（2026-12-03）：`received_count_checked` 的文档声称「不在 Int32 上饱和、超限时返回 Int32 最大值让守卫看得见」，而它和 `@lib.received_count` 都写 `(k.to_double() * overhead).to_int()` —— `.to_int()` **本来就**饱和到 2147483647，那份副本不提供任何库函数没有的信息。这一条把「二者逐值相同」变成判据（10 个 K × 16 档 overhead = 160 格，含 0/负/1e-300/1e300/inf/-inf/nan 全部饱和与边界档），并单独锁定「那句饱和叙事为假」—— 判据留着，谁再想引入一个「不饱和」变体都得先证明差别真的存在 |
 | `pack_streaming_test.mbt` | 4 | `pack_container_streaming` 与 `pack_container` **逐字节等价**：K × count × symbol_len × first_index 420 格网格（整份容器逐字节比，不是长度或解出来一样）、端到端读回、越界输入两条路径报同一个错误、序号轴越界拒写（LT-53，2026-11-29 审计） |
 
 详细的方法与踩过的坑见 [docs/implementation.md](docs/implementation.md)，

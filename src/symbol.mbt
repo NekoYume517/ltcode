@@ -150,21 +150,52 @@ pub fn SourceBlock::from_bytes(
 ///|
 /// 把 K 个符号接回一段字节，并截到最后 `payload_len` 字节
 /// （去掉 `from_bytes` 补的零）。
+///
+/// ## 为什么改成「先开缓冲区再按下标写」（LT-69，2026-12-03 性能审计）
+///
+/// 修复前是 `let out : Array[Byte] = []; for s { for i { if out.length() <
+/// payload_len { out.push(s[i]) } } }` —— 三个成本叠在一起：
+///
+/// 1. `Array::push` 的**容量倍增**：64 MiB 的载荷要经历 26 次重新分配与
+///    整体拷贝，累计搬运 ≈ 2 × 载荷；
+/// 2. 每字节一次 `out.length()` 方法调用 + 一次 `< payload_len` 比较；
+/// 3. 每字节一次带边界检查的写入。
+///
+/// 三段都是「按字节做一件整段能做的事」。现在：先算总长与截断后的长度，
+/// 一次开出正好的 `FixedArray`，然后**按段 `blit_from_bytes`**（一次 memcpy
+/// 一段），最后 `unsafe_reinterpret_as_bytes` 零拷贝交出去。字节结果与
+/// 修复前逐位相同（截断点、顺序、长度都不变）。
 pub fn reassemble(sources : Array[Bytes], payload_len : Int32) -> Bytes {
-  let out : Array[Byte] = []
+  let mut total = 0L
   for s in sources {
-    for i = 0; i < s.length(); i = i + 1 {
-      if out.length() < payload_len {
-        out.push(s[i])
-      }
-    }
+    total = total + s.length().to_int64()
   }
-  Bytes::from_array(out)
+  let wanted = if payload_len < 0 { 0L } else { payload_len.to_int64() }
+  let n = if wanted < total { wanted } else { total }
+  if n <= 0L {
+    return Bytes::make(0, b'\x00')
+  }
+  let len = n.to_int()
+  let out : FixedArray[Byte] = FixedArray::make(len, b'\x00')
+  let mut at = 0
+  for s in sources {
+    if at >= len {
+      break
+    }
+    let room = len - at
+    let m = s.length()
+    let take = if m < room { m } else { room }
+    out.blit_from_bytes(at, s, 0, take)
+    at = at + take
+  }
+  FixedArray::unsafe_reinterpret_as_bytes(out)
 }
 
 ///|
 /// 逐字节 XOR 累加：`dst ^= src`。长度不等时只处理较短的部分
 /// （调用方必须先校验长度，这里不做静默扩展）。
+///
+/// LT-69：`dst.length()` 提到循环外（修复前每次迭代都过一次方法调用）。
 fn xor_into(dst : FixedArray[Byte], src : Bytes) -> Unit {
   let n = dst.length()
   let m = src.length()
@@ -188,6 +219,21 @@ fn xor_into_at(dst : FixedArray[Byte], at : Int32, src : Bytes) -> Unit {
   for i = 0; i < limit; i = i + 1 {
     dst[at + i] = dst[at + i] ^ src[i]
   }
+}
+
+///|
+/// 把 `src` 整段**写进**（不是异或进）`dst[at ..]`，等价于
+/// 「先把这一段清零再 `xor_into_at`」。
+///
+/// 为什么单独开一个函数（LT-69）：符号的子集**非空**（`d >= 1`），所以
+/// 第一个源符号可以直接充当累加初值，省掉一次 `symbol_len` 字节的零填充。
+/// 对 `symbol_len = 4 KiB`、1200 个符号的那一档，这等于少写 4.9 MB。
+/// 结果逐字节不变（`0 ^ x == x`）。
+fn copy_into_at(dst : FixedArray[Byte], at : Int32, src : Bytes) -> Unit {
+  let room = dst.length() - at
+  let m = src.length()
+  let limit = if m < room { m } else { room }
+  dst.blit_from_bytes(at, src, 0, limit)
 }
 
 ///|

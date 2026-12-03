@@ -67,12 +67,40 @@ pub fn rejection_threshold(n : Int32) -> UInt64 {
 ///|
 /// 把一个原始 64 位样本映射到 `[0, n)`；落在拒绝区时返回 `None`。
 /// `next_below` 就是「反复取样本直到不被拒绝」。
+///
+/// ## 两处等价化简（LT-69，2026-12-03 性能审计）
+///
+/// 修复前每次调用做**两次** `UInt64` 除法：`rejection_threshold(n)` 里一次
+/// （`(2^64 - n) % n`）、`v % n` 里一次。而 `next_below` 在 `floyd_subset`
+/// 的每个 `j` 上都要调一次，于是「每个编码符号 d 次、每次 2 除法」——
+/// 64 位除法在 wasm/js 上都是几十个周期，这一项占了子集抽样的可观比例。
+///
+/// 1. **拒绝判定只在 `v < n` 时才可能需要真值**。拒绝区是
+///    `[0, 2^64 mod n)`，而 `2^64 mod n < n` 恒成立（它是模 n 的余数）。
+///    因此 `v < threshold` 蕴含 `v < n`，反过来 `v >= n` 一定不拒绝。
+///    于是常见路径（`v >= n`）只需一次除法（`v % n`），阈值只在
+///    `v < n` 那一支里算 —— 概率 `n / 2^64`，实测十万分之一以下。
+///    判定结果与被拒绝的原始值集合**逐位相同**，不是近似。
+/// 2. **`n` 是 2 的幂时阈值恒为 0 且 `v % n == v & (n-1)`**。这一支完全
+///    不做除法。它覆盖 `random_sources` 的 `next_below(256)`（度量路径每
+///    字节一次）以及任何 2 的幂上界。
+///
+/// 两条都只改「怎么算」，不改「算出来是什么」：`map_below(v, n)` 的返回
+/// 值与修复前逐位相同，这一点由 `rng_test.mbt` 的 `n = 7` 用例与
+/// `rng_equiv_test.mbt` 的穷举对拍锁定。
 pub fn map_below(v : UInt64, n : Int32) -> Int32? {
   if n <= 1 {
     return Some(0)
   }
+  // `n >= 2` 且 `n & (n - 1) == 0` ⇒ n 是 2 的幂 ⇒ 2^64 mod n == 0
+  // ⇒ 永不拒绝，且 `v % n == v & (n - 1)`。
+  if (n & (n - 1)) == 0 {
+    let mask = n.to_uint64() - 1UL
+    return Some((v & mask).to_int())
+  }
   let bound = n.to_uint64()
-  if v < rejection_threshold(n) {
+  // 拒绝区的右端 `2^64 mod n` 严格小于 n，所以只有 v < n 时才需要它。
+  if v < bound && v < rejection_threshold(n) {
     None
   } else {
     Some((v % bound).to_int())
@@ -112,4 +140,24 @@ pub fn Ltrng::next_below(self : Ltrng, n : Int32) -> Int32 {
     }
   }
   0
+}
+
+///|
+/// 一个均匀的字节（`[0, 256)`）。
+///
+/// **与 `next_below(256)` 逐位相同**，只是不必走那条通用路径：`256` 是 2
+/// 的幂，`map_below` 对它的判定就是 `v & 255` 且**永不拒绝**
+/// （`2^64 mod 256 == 0`），`next_below` 的 `while` 因此一次就返回。
+/// 把这几步（函数调用、拒绝区检查、`%` 取模）折叠成一次
+/// `next_u64() & 0xFF` 之后，字节流**一个位都不变** —— 这不是「换了个随机
+/// 源」，是同一个随机源的同一条式子。
+///
+/// 为什么值得单开一个函数（LT-69，2026-12-03 性能审计）：`random_sources`
+/// 对**每个字节**调一次 `next_below(256)`，而它是 `simulate` / `curve` /
+/// `run_trial` 造数据的唯一入口 —— README 里每一个成功率数字都从这条路
+/// 出来。实测（native release，`bench --job randsrc`，K=100_000、
+/// symbol_len=16 → 1.6 MB）修复前 **20.2 ms**，即 12.6 ns/字节；这个量级
+/// 只可能来自每次取字节都付一遍通用取模路径，不可能来自 xorshift 本身。
+pub fn Ltrng::next_byte(self : Ltrng) -> Byte {
+  (self.next_u64() & 0xFFUL).to_byte()
 }

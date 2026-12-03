@@ -163,22 +163,97 @@ pub fn symbol_rng(seed : UInt64, index : Int32) -> Ltrng {
 /// 升序有两个作用：让子集有唯一表示（便于断言与缓存），以及让 XOR 的累加
 /// 顺序固定 —— 虽然 XOR 可交换，但固定顺序让「同参数两次编码逐字节相同」
 /// 这条测试不依赖浮点/哈希的偶然行为。
+///
+/// ## 成员表：开放寻址的小表，不是 `Map`（LT-69，2026-12-03 性能审计）
+///
+/// Floyd 的循环体只需要一件事：`t` 是否已经在集合里。修复前用一个
+/// `Map[Int32, Unit]` 表示它 —— 而这条路径是**每个编码符号一次**
+/// （解码端同样一次，因为 `peel` 也要为每个收到的符号重建子集）。
+///
+/// 实测（native release，`bench --job subset`，K=100_000、oh=1.2、
+/// 120 000 个符号）：**530 ms**，即每个符号 4.4 µs —— 而这里的算术只有
+/// d 次 `next_below` 和 d 次成员判定。余额全部来自 `Map` 的每次调用
+/// 分配（结构体 + 桶数组 + 可能的扩容重散列）。
+///
+/// 换成一个 `FixedArray[Int32]` 开放寻址表：容量取 `>= 2·dd` 的 2 的幂
+/// （`dd <= 8` 时固定 16），线性探测，`-1` 是空槽哨兵。判定仍是**精确的
+/// 集合成员**，因此抽出的子集、以及 `out` 的升序结果都与修复前逐位相同
+/// （由 `floyd_subset_equiv_test.mbt` 对 `(seed, k, d)` 网格逐项锁定）。
+///
+/// 为什么不用「在 `out` 上线性扫描」：那在 `dd` 上是 O(dd²)，而鲁棒孤波的
+/// τ 尖峰把 `dd` 推到 `K/R`（K=1e5 时约 260），那一档会被拖垮。开放寻址
+/// 对每个 `dd` 都是 O(1) 期望。
 pub fn floyd_subset(rng : Ltrng, k : Int32, d : Int32) -> Array[Int32] {
-  let out : Array[Int32] = []
   if k <= 0 || d <= 0 {
-    return out
+    return []
   }
   let dd = if d > k { k } else { d }
-  // 小 d 直接用哈希集合；Floyd 的 `t in S` 判断需要它。
-  let chosen : Map[Int32, Unit] = Map([])
-  for j = k - dd; j < k; j = j + 1 {
-    let t = rng.next_below(j + 1)
-    if chosen.contains(t) {
-      chosen[j] = ()
-      out.push(j)
-    } else {
-      chosen[t] = ()
-      out.push(t)
+  // 输出长度恒为 `dd`（Floyd 每步只加一个元素），因此一次开够。
+  // 修复前用 `out.push`：初容量 0，按 1→2→4→8… 增长，dd = 23 时要经历
+  // 6 次分配 + 6 次拷贝 —— 而每次编码/解码都要为每个符号走一遍这条路。
+  let out : Array[Int32] = Array::make(dd, 0)
+  let base = k - dd
+  if dd <= 8 {
+    // **小 d 不建表**（LT-69，2026-12-03）。
+    //
+    // 鲁棒孤波抽到的度数绝大多数很小（ρ(2) = 1/2 之后按 1/(d(d-1)) 衰减；
+    // 实测 K=1000 平均度数 10.25），所以 `dd <= 8` 这一支覆盖绝大多数符号。
+    // 这一支的成员判定**直接用输出数组**：Floyd 的关键性质是
+    // 「`t in S` ⟺ `t` 已被前几步选中」，而 `out[0..at)` 正是那 `at` 个
+    // 已选元素。`at <= 8` 时线性扫描最多 8 次比较 —— 比分配并清零一个
+    // `FixedArray[Int32]` 便宜，而且**零分配**。
+    //
+    // 不能改用位掩码：`t` 的域是 `[0, j+1)`，`j` 一路到 `k-1`（K 可达
+    // 1<<20），掩码放不下；能放下的只有 `j - base`，而 `t` 可能小于 `base`。
+    for j = base; j < k; j = j + 1 {
+      let t = rng.next_below(j + 1)
+      let at = j - base
+      let mut found = false
+      for i = 0; i < at; i = i + 1 {
+        if out[i] == t {
+          found = true
+          break
+        }
+      }
+      if found {
+        out[at] = j
+      } else {
+        out[at] = t
+      }
+    }
+  } else {
+    // 容量：>= 2·dd 的最小 2 的幂，下界 16。装载因子 <= 1/2，因此探测一定
+    // 能停下来。注意 `dd` 的域是 `[1, k]`（上游 `Distribution::sample` 恒
+    // 返回 `>= 1`），而 `k <= max_source_symbols()`，所以 `dd * 2` 不回绕。
+    let mut cap = 16
+    while cap < dd * 2 {
+      cap = cap * 2
+    }
+    let seen : FixedArray[Int32] = FixedArray::make(cap, -1)
+    let mask = cap - 1
+    for j = base; j < k; j = j + 1 {
+      let t = rng.next_below(j + 1)
+      // 线性探测：找到 `t` 或第一个空槽。
+      let mut slot = t & mask
+      while seen[slot] != -1 && seen[slot] != t {
+        slot = (slot + 1) & mask
+      }
+      let at = j - base
+      if seen[slot] == t {
+        // `t` 已在集合里 → 收下 `j`。**`j` 也必须进表**：它是这一步新选的
+        // 元素，后面的迭代用 `t == j` 时必须能看见它（漏掉这一步会让同一个
+        // 下标出现两次，`encoder_test.mbt` 的「无放回」判据当场红 —— 这正是
+        // 本次改写第一次落地时踩到的那个 bug）。
+        let mut ins = j & mask
+        while seen[ins] != -1 {
+          ins = (ins + 1) & mask
+        }
+        seen[ins] = j
+        out[at] = j
+      } else {
+        seen[slot] = t
+        out[at] = t
+      }
     }
   }
   out.sort()
@@ -229,13 +304,20 @@ pub fn subset_for(
 ///|
 /// 生成编码符号 `index`。输出长度恒等于 `block.symbol_len`。
 ///
-/// 实现要点：先取第一个源符号的内容作为累加初值（避免先分配零块再 XOR），
-/// 之后对子集里其余符号做原地 XOR。子集非空恒成立（`d >= 1`）。
+/// 实现要点（LT-69，2026-12-03）：子集**非空**（`d >= 1`）恒成立，因此
+/// 直接以第一个源符号的内容作为累加初值，再对余下的做原地 XOR ——
+/// 省掉一次 `symbol_len` 字节的零填充。结果逐字节不变（`0 ^ x == x`）。
 pub fn Encoder::symbol(self : Encoder, index : Int32) -> Symbol {
   let idx = subset_for(self.seed, index, self.block.k, self.dist)
   let work : FixedArray[Byte] = FixedArray::make(self.block.symbol_len, b'\x00')
+  let mut first = true
   for j in idx {
-    xor_into(work, self.block.sources[j])
+    if first {
+      copy_into_at(work, 0, self.block.sources[j])
+      first = false
+    } else {
+      xor_into(work, self.block.sources[j])
+    }
   }
   { index, data: Bytes::from_array(work), }
 }
@@ -260,12 +342,17 @@ fn Encoder::write_symbol_body(
   at : Int32,
 ) -> Unit {
   let idx = subset_for(self.seed, index, self.block.k, self.dist)
-  let n = self.block.symbol_len
-  for i = 0; i < n; i = i + 1 {
-    out[at + i] = b'\x00'
-  }
+  // 与 `Encoder::symbol` 同一个写法（LT-69）：第一个源符号直接整段拷进来
+  // 当累加初值，其余原地 XOR。少一次 `symbol_len` 字节的零填充，字节结果
+  // 逐位不变。子集为空时这段保持全零 —— 与「先清零再什么都不做」一致。
+  let mut first = true
   for j in idx {
-    xor_into_at(out, at, self.block.sources[j])
+    if first {
+      copy_into_at(out, at, self.block.sources[j])
+      first = false
+    } else {
+      xor_into_at(out, at, self.block.sources[j])
+    }
   }
 }
 

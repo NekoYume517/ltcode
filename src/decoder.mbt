@@ -108,22 +108,6 @@ pub(all) struct DecodeStats {
 }
 
 ///|
-/// 逐字节相等。`inconsistent` 的比对用它（而不是 `Bytes ==`），因为这里
-/// 比的是两块**同一 `symbol_len`** 的工作区，语义是「这两个值是不是同一个
-/// 源符号」，与容器的值语义无关。
-fn bytes_equal(a : FixedArray[Byte], b : FixedArray[Byte]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i = 0; i < a.length(); i = i + 1 {
-    if a[i] != b[i] {
-      return false
-    }
-  }
-  true
-}
-
-///|
 /// 完整解码：给定 `(seed, K, symbol_len, received)`。
 /// 使用默认参数 `c=0.1, δ=0.5` —— 与 `Encoder::new` 的默认值一致，
 /// 否则子集会算错（参数决定抽样，不是性能旋钮）。
@@ -206,11 +190,21 @@ fn peel(
   check_container_budget(n.to_int64(), symbol_len.to_int64())
   // 每个收到符号：未解出的源下标集合
   let rem : Array[Array[Int32]] = Array::make(n, [])
-  // 每个收到符号：累积值（工作区，原地 XOR）
-  let acc : Array[FixedArray[Byte]] = Array::make(
-    n,
-    FixedArray::make(0, b'\x00'),
-  )
+  // 累积值工作区：**一块连续的** `n × symbol_len` 缓冲区（LT-69）。
+  //
+  // 修复前是 `Array[FixedArray[Byte]]`，即 n 份各自独立的小分配。对
+  // K=100_000 / overhead=1.2 的一档，那是 **120 000 次分配**，且消去时
+  // 每次 `acc[r2] ^= acc[r]` 都要先解引用两个「数组的数组」元素 ——
+  // 两次随机的指针追逐，每次都是一次 cache miss，而真正的 XOR 只有
+  // `symbol_len` 字节（16…4096）。
+  //
+  // 现在累加区是一整块，第 r 个符号在 `r * symbol_len` 处，因此
+  // 访问 = 一次基址加法，没有额外的间接层，也没有 12 万次分配。
+  // 体积与原来相同（n × symbol_len），`check_container_budget` 已经保证
+  // 它 <= 1 GiB，故 `to_int()` 无损（见下面的显式检查）。
+  let acc_total = n.to_int64() * symbol_len.to_int64()
+  let acc_len = checked_allocation_length("decode_work_bytes", acc_total)
+  let acc : FixedArray[Byte] = FixedArray::make(acc_len, b'\x00')
   // 反向索引（CSR）：源下标 -> 包含它的收到符号位置
   let counts : FixedArray[Int32] = FixedArray::make(k + 1, 0)
   // 统计求和与 CSR 容量用 Int64；公开 stats 仍在返回前转换。
@@ -223,19 +217,22 @@ fn peel(
     for s in subset {
       counts[s] = counts[s] + 1
     }
-    acc[r] = FixedArray::make(symbol_len, b'\x00')
-    for j = 0; j < symbol_len; j = j + 1 {
-      acc[r][j] = received[r].data[j]
-    }
+    // 整段拷贝（`blit_from_bytes` 就是 memcpy），而不是逐字节读写。
+    acc.blit_from_bytes(r * symbol_len, received[r].data, 0, symbol_len)
   }
-  // CSR 偏移
-  let offsets : FixedArray[Int64] = FixedArray::make(k + 1, 0L)
+  // CSR 偏移。
+  //
+  // LT-69：偏移量改回 `Int32`。`checked_subset_slots` 已经保证累计值
+  // `<= MAX_ARRAY_LENGTH`（Int32 上限），因此 `to_int()` 无损；而修复前
+  // 用 `Int64` 让下面的登记循环与消去循环里每一步都带一次
+  // `Int64 -> Int32` 转换。
+  let offsets : FixedArray[Int32] = FixedArray::make(k + 1, 0)
   let mut running = 0L
   for s = 0; s < k; s = s + 1 {
-    offsets[s] = running
+    offsets[s] = running.to_int()
     running = checked_subset_slots(running, counts[s])
   }
-  offsets[k] = running
+  offsets[k] = running.to_int()
   let fill : FixedArray[Int32] = FixedArray::make(k, 0)
   let rev : FixedArray[Int32] = FixedArray::make(
     checked_allocation_length("subset_slots", running),
@@ -243,8 +240,8 @@ fn peel(
   )
   for r = 0; r < n; r = r + 1 {
     for s in rem[r] {
-      let pos = offsets[s] + fill[s].to_int64()
-      rev[pos.to_int()] = r
+      let pos = offsets[s] + fill[s]
+      rev[pos] = r
       fill[s] = fill[s] + 1
     }
   }
@@ -302,12 +299,19 @@ fn peel(
       continue
     }
     let s = target
-    resolved[s] = Some(Bytes::from_array(acc[r]))
+    // 解出的源符号 = 第 r 段工作区。整段拷出来再转 `Bytes`（不交出别名：
+    // 那块连续缓冲区后面还要被 XOR 改）。
+    let src_at = r * symbol_len
+    resolved[s] = Some(
+      Bytes::from_array(acc.unsafe_view(start=src_at, end=src_at + symbol_len)),
+    )
+    // 标记 r 自己已用掉：消去循环遍历的是「包含 s 的全部符号」，其中就有
+    // r 本身；`alive[r] == 0` 是把它排除掉的那个判据。
     alive[r] = 0
     resolved_count = resolved_count + 1
     // 从所有包含 s 的符号里消去：只做 XOR 与计数，不碰 rem
-    let from = offsets[s].to_int()
-    let to = (offsets[s] + counts[s].to_int64()).to_int()
+    let from = offsets[s]
+    let to = offsets[s] + counts[s]
     for idx = from; idx < to; idx = idx + 1 {
       let r2 = rev[idx]
       if alive[r2] == 0 {
@@ -325,13 +329,25 @@ fn peel(
       // `target < 0` 那条分支不可达，与这件事无关。
       if alive[r2] == 1 && !witnessed[r2] {
         witnessed[r2] = true
-        if !bytes_equal(acc[r2], acc[r]) {
+        let dst_at = r2 * symbol_len
+        let mut same = true
+        for j = 0; j < symbol_len; j = j + 1 {
+          if acc[dst_at + j] != acc[src_at + j] {
+            same = false
+            break
+          }
+        }
+        if !same {
           inconsistent = inconsistent + 1
         }
       }
       // acc[r2] ^= acc[r]（此刻 acc[r] 就是源 s 的值）
+      //
+      // LT-69：两侧都改成「基址 + 偏移」，一次数组索引代替修复前
+      // 「先取 `acc[..]` 得一份 FixedArray，再索引它」的两次索引。
+      let dst_at = r2 * symbol_len
       for j = 0; j < symbol_len; j = j + 1 {
-        acc[r2][j] = acc[r2][j] ^ acc[r][j]
+        acc[dst_at + j] = acc[dst_at + j] ^ acc[src_at + j]
       }
       xor_bytes = xor_bytes + symbol_len
       alive[r2] = alive[r2] - 1

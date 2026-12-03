@@ -329,12 +329,11 @@ fn Reader::bytes(self : Reader, n : Int32) -> Bytes raise LtError {
   if n < 0 || n > remaining {
     raise LtError::TruncatedSymbol(remaining, n)
   }
-  let out : FixedArray[Byte] = FixedArray::make(n, b'\x00')
-  for i = 0; i < n; i = i + 1 {
-    out[i] = self.data[self.pos + i]
-  }
+  // LT-69（2026-12-03）：整段取视图再 `to_owned`，而不是逐字节 `out[i] = …`。
+  // 判据（`n < 0 || n > remaining`）与报错携带的两个量都不变。
+  let view = self.data.unsafe_view(start=self.pos, end=self.pos + n)
   self.pos = self.pos + n
-  Bytes::from_array(out)
+  view.to_owned()
 }
 
 ///|
@@ -483,6 +482,50 @@ fn write_header(
 }
 
 ///|
+/// 与 `write_header` **逐字节相同**的头，但直接按偏移写进调用方给的
+/// `FixedArray`（LT-69）。
+///
+/// 为什么要两份落点而不是一份：`pack_container_streaming` 与
+/// `pack_container` 都要「一次开够、按下标写」，因此它们不能先 push 进一个
+/// `Array` 再整段拷（那会多一次 43 字节分配 + 一次拷贝，且把「头部只有
+/// 一份实现」退化成「一份实现 + 一段搬运」）。`write_header` 保留给
+/// `Array` 形态的调用点，两份的字段顺序、字节序、取值来源**逐字对应**，
+/// 一致性由 `src/pack_streaming_test.mbt` 的整份容器逐字节判据锁定。
+fn write_header_at(
+  out : FixedArray[Byte],
+  at : Int32,
+  block : SourceBlock,
+  seed : UInt64,
+  payload : Bytes,
+  image : PackParamImage,
+  count : Int32,
+) -> Unit {
+  let mut p = at
+  for m in container_magic {
+    out[p] = m
+    p = p + 1
+  }
+  out[p] = container_version.to_byte()
+  out[p + 1] = image.c_q.to_byte()
+  out[p + 2] = image.delta_q.to_byte()
+  p = p + 3
+  put_u32_at(out, p, block.k)
+  put_u64_at(out, p + 4, seed)
+  put_u32_at(out, p + 12, block.symbol_len)
+  put_u64_at(out, p + 16, payload.length().to_uint64())
+  put_u64_at(out, p + 24, payload_hash(payload))
+  put_u32_at(out, p + 32, count)
+}
+
+///|
+/// 大端写 u64 到 `out[pos .. pos+8)`（`FixedArray` 版本，就地写）。
+fn put_u64_at(out : FixedArray[Byte], pos : Int32, v : UInt64) -> Unit {
+  for shift = 7; shift >= 0; shift = shift - 1 {
+    out[pos + (7 - shift)] = ((v >> (shift * 8)) & 0xFFUL).to_byte()
+  }
+}
+
+///|
 /// **显式**核对：`symbols` 是否真的由这台机器将要写进头的 `(c, delta)` 生成。
 ///
 /// LT-59（2026-11-29 审计）：`pack_container` 的签名允许「符号来自一套参数、
@@ -614,15 +657,35 @@ pub fn pack_container(
     symbols.length().to_int64(),
     block.symbol_len.to_int64(),
   )
-  let out : Array[Byte] = []
-  write_header(out, block, seed, payload, image, symbols.length())
+  // LT-69（2026-12-03 性能审计）：**一次开出正好的缓冲区**，按下标写。
+  //
+  // 修复前是 `let out : Array[Byte] = []; write_header(out, ...); for s { put_u32(out, s.index); for i { out.push(s.data[i]) } }`
+  // —— 每个字节一次 `Array::push`，容量按 1→2→4…倍增。对
+  // `count = 120_000 / symbol_len = 16` 的一档那是 2.4 MB 容器、约 22 次
+  // 重新分配、累计搬运 ≈ 4.8 MB；而它本来只是「按已知布局填一块内存」。
+  // 实测 `bench --job pack` K=100_000：**21.9 ms**。
+  //
+  // 现在总长在写之前就能精确算出来（`container_file_bytes`，与 unpack 的
+  // `body_len` 除法口径逐字相同），一次 `FixedArray::make` 开够，头部与
+  // 每个符号体按下标写，最后 `unsafe_reinterpret_as_bytes` **零拷贝**交出。
+  // 逐字节结果不变 —— `src/container_test.mbt` 的布局锁与
+  // `src/pack_grid_golden_test.mbt` 的 42 行黄金摘要都逐位相同。
+  let total = checked_allocation_length(
+    "container_bytes",
+    container_file_bytes(
+      symbols.length().to_int64(),
+      block.symbol_len.to_int64(),
+    ),
+  )
+  let out : FixedArray[Byte] = FixedArray::make(total, b'\x00')
+  write_header_at(out, 0, block, seed, payload, image, symbols.length())
+  let mut pos = CONTAINER_HEADER_BYTES.to_int()
   for s in symbols {
-    put_u32(out, s.index)
-    for i = 0; i < s.data.length(); i = i + 1 {
-      out.push(s.data[i])
-    }
+    put_u32_at(out, pos, s.index)
+    out.blit_from_bytes(pos + 4, s.data, 0, block.symbol_len)
+    pos = pos + 4 + block.symbol_len
   }
-  Bytes::from_array(out)
+  FixedArray::unsafe_reinterpret_as_bytes(out)
 }
 
 ///|
